@@ -4,6 +4,7 @@ strict following distance, and persistent collision handling.
 """
 
 import sys
+import math
 import random
 import time
 from pathlib import Path
@@ -26,7 +27,7 @@ except ImportError:
 # ── Vehicle dimensions (simulation metres, matching SVG pixels 1:1) ──────────
 # SVG car rect: width=12, height=24.  Position is the centre of the car.
 VEHICLE_W = 12.0   # full width  (perpendicular to travel)
-VEHICLE_L = 24.0   # full length (along travel axis)
+VEHICLE_L = VehicleAgent.LENGTH   # full length (along travel axis)
 
 # Lane offsets in SVG: North/South ±12 px from road centre, East/West ±12 px
 LANE_OFFSET = 12.0
@@ -40,6 +41,7 @@ COLL_HALF_L = VEHICLE_L / 2 * 0.85   # ~10.2 m
 # Only check collisions when both vehicles are inside (or very near) the
 # intersection zone.  This prevents false positives from same-lane queueing.
 COLLISION_ZONE_MARGIN = 20.0   # metres beyond intersection boundary
+EMERGENCY_REQUEST_DISTANCE = 50.0  # metres before the stop line
 
 # How long a collided vehicle stays frozen before being removed (seconds)
 COLLISION_FREEZE_DURATION = 2.5
@@ -72,6 +74,7 @@ class FourWayTrafficManager:
         self.road_length  = road_length
         self.vehicles: list[VehicleAgent] = []
         self._next_id = 1
+        self.run_id = 0
         self.message_bus  = MessageBus()
         self.negotiation_engine = NegotiationEngine()
 
@@ -109,6 +112,13 @@ class FourWayTrafficManager:
         # A pair enters this set on first overlap and is counted once.
         self._active_collision_pairs: Set[FrozenSet[int]] = set()
         self.total_collisions: int = 0
+        self.failed_crossings = 0
+        self.emergency_spawned = 0
+        self.emergency_completed = 0
+        self.emergency_failed = 0
+        self.emergency_response_total = 0.0
+        self.last_emergency_response = None
+        self.priority_vehicle = None
         self._colliding_ids: Set[int] = set()
 
         # ── Control Mode and Extra Observability Metrics ────────────────────────
@@ -129,7 +139,7 @@ class FourWayTrafficManager:
         return True
 
     def spawn_vehicle(self, source: str = None, destination: str = None,
-                      desired_speed: float = None) -> 'VehicleAgent | None':
+                      desired_speed: float = None, vehicle_type: str = "standard") -> 'VehicleAgent | None':
         if source is None:
             available = [d for d in Direction.all() if self.can_spawn_at_direction(d)]
             if not available:
@@ -151,15 +161,39 @@ class FourWayTrafficManager:
             position      = self.spawn_positions[source],
             desired_speed = desired_speed,
             max_speed     = ABSOLUTE_MAX_SPEED,
+            vehicle_type  = vehicle_type,
+            spawned_at    = self._sim_time,
         )
         self._next_id      += 1
         self.vehicles.append(vehicle)
         self.total_spawned += 1
+        self.emergency_spawned += int(vehicle.is_emergency)
         return vehicle
 
     # ── Main update ───────────────────────────────────────────────────────────
 
+    def reset(self):
+        intersection = self.intersection
+        intersection.__init__(intersection.center_x, intersection.center_y, intersection.size)
+        run_id = self.run_id + 1
+        self.__init__(intersection, self.road_length)
+        self.run_id = run_id
+
+    def set_control_mode(self, mode: str):
+        if mode == self.control_mode:
+            return
+        self.negotiation_engine.clear_control_state(self.vehicles, self._sim_time)
+        self.intersection.reset_control()
+        self.control_mode = mode
+
     def update(self, dt: float):
+        # Bound the decision step as well as the motion step at high speed.
+        steps = max(1, math.ceil(dt / (4.0 / 60.0)))
+        messages = sum(self._update_step(dt / steps) for _ in range(steps))
+        if dt > 0:
+            self.messages_per_second = 0.9 * self.messages_per_second + 0.1 * messages / dt
+
+    def _update_step(self, dt: float):
         # Record previous agent states to detect transitions out of YIELDING
         prev_states = {v.vehicle_id: v.agent_state for v in self.vehicles}
 
@@ -195,7 +229,6 @@ class FourWayTrafficManager:
                     if aid in active_agents:
                         sender = active_agents[aid]
                         sender_x, sender_y = sender.get_2d_position(self.intersection.center_x, self.intersection.center_y)
-                        import math
                         dist = math.sqrt((my_x - sender_x) ** 2 + (my_y - sender_y) ** 2)
                         if dist <= 150.0:
                             pruned_known[aid] = info
@@ -210,20 +243,29 @@ class FourWayTrafficManager:
                     lane_offset=LANE_OFFSET
                 )
 
+        # Deliver negotiation traffic in a separate pass from periodic STATUS.
+        status_count = len(self.message_bus.messages)
+        self.message_bus.clear_processed()
+        self._update_emergency_priority()
+
         # 3.6. Negotiation Layer — cooperative decision making
         #      Runs AFTER awareness (needs neighbor data) and BEFORE the
-        #      reservation arbiter (advisory only, does not affect grants).
+        #      reservation arbiter, which remains authoritative in assisted mode.
         self.negotiation_engine.evaluate(
             self.vehicles,
             self.intersection,
             message_bus=self.message_bus,
-            current_time=current_time
+            current_time=current_time,
+            priority_vehicle=self.priority_vehicle,
         )
 
         # 4. Calculate Messages Per Second before clearing message bus
-        msgs_this_tick = len(self.message_bus.messages)
-        tick_mps = msgs_this_tick / dt if dt > 0 else 0.0
-        self.messages_per_second = 0.9 * self.messages_per_second + 0.1 * tick_mps
+        for vehicle in self.vehicles:
+            if self.message_bus.messages and vehicle.state != VehicleState.COLLIDED:
+                vehicle.receive_messages(
+                    self.message_bus, self.intersection.center_x, self.intersection.center_y
+                )
+        msgs_this_tick = status_count + len(self.message_bus.messages)
 
         # 4.5 Clear message bus for the next tick
         self.message_bus.clear_processed()
@@ -238,13 +280,6 @@ class FourWayTrafficManager:
             # ══════════════════════════════════════════════════════════════════
             self.intersection.granted_vehicle_ids.clear()
             self.intersection.granted_vehicle_id = None
-
-            # Sync vehicles_inside for yield lock release checks
-            self.intersection.vehicles_inside = {
-                v.vehicle_id for v in self.vehicles
-                if self.intersection.is_in_intersection(v)
-                and v.state != VehicleState.COLLIDED
-            }
 
             for vehicle in self.vehicles:
                 if vehicle.state == VehicleState.COLLIDED:
@@ -262,22 +297,11 @@ class FourWayTrafficManager:
                             self.intersection.total_safe_crossings += 1
                     self.intersection.vehicles_inside.discard(vid)
                     self.intersection._dequeue(vehicle)
-                    # Release any stale yield lock (safety)
-                    if is_yield_locked:
-                        vehicle.v2v_yield_locked = False
-                        vehicle.v2v_yield_partner_id = None
-                        self.negotiation_engine.yield_locks.pop(vid, None)
                     vehicle.set_state(VehicleState.MOVING)
                     vehicle.accelerate_to_desired()
 
-                # ── Inside intersection — MUST continue crossing ──────────
-                elif self.intersection.is_in_intersection(vehicle):
-                    self.intersection.vehicles_inside.add(vid)
-                    vehicle.set_state(VehicleState.CROSSING)
-                    vehicle.accelerate_to_desired()
-
-                # ── Between stop line and intersection (point of no return) ─
-                elif self.intersection.is_between_stop_and_intersection(vehicle):
+                # Clear the protected segment once committed past the stop line.
+                elif self.intersection.get_distance_to_stop_line(vehicle) < 0:
                     vehicle.set_state(VehicleState.CROSSING)
                     vehicle.accelerate_to_desired()
 
@@ -302,37 +326,11 @@ class FourWayTrafficManager:
                     vehicle.set_state(VehicleState.MOVING)
                     vehicle.accelerate_to_desired()
 
-            # ── Debug output (throttled to ~1 per second) ─────────────────
-            if not hasattr(self, '_v2v_debug_timer'):
-                self._v2v_debug_timer = 0.0
-            self._v2v_debug_timer += dt
-            if self._v2v_debug_timer >= 1.0:
-                self._v2v_debug_timer = 0.0
-                locked_vehicles = [v for v in self.vehicles
-                                   if v.v2v_yield_locked and v.state != VehicleState.COLLIDED]
-                proceeding_vehicles = [v for v in self.vehicles
-                                       if v.negotiation_outcome == "PROCEED"
-                                       and v.state != VehicleState.COLLIDED]
-                if locked_vehicles or proceeding_vehicles:
-                    print(f"[V2V-DEBUG] t={current_time:.1f} | "
-                          f"locks={len(self.negotiation_engine.yield_locks)} | "
-                          f"active_neg={len(self.negotiation_engine.active_negotiations)}")
-                    for v in locked_vehicles:
-                        stop_pos = self.intersection.get_stop_position(v.route.source)
-                        print(f"  YIELD  Veh {v.vehicle_id}: spd={v.current_speed:.1f} "
-                              f"pos={v.position:.1f} stop={stop_pos:.1f} "
-                              f"locked={v.v2v_yield_locked} "
-                              f"partner={v.v2v_yield_partner_id}")
-                    for v in proceeding_vehicles:
-                        in_int = self.intersection.is_in_intersection(v)
-                        print(f"  PROCEED Veh {v.vehicle_id}: spd={v.current_speed:.1f} "
-                              f"pos={v.position:.1f} "
-                              f"in_intersection={in_int}")
         else:
             # Reservation Assisted (Default):
             # 2. Run the phase arbiter FIRST — it decides who gets the grant
             #    and rotates phases. Must happen before per-vehicle updates.
-            self.intersection.run_arbiter(self.vehicles, dt, current_time)
+            self.intersection.run_arbiter(self.vehicles, dt, current_time, self.priority_vehicle)
 
             # 3. Per-vehicle intersection commands — skip COLLIDED vehicles
             for vehicle in self.vehicles:
@@ -361,89 +359,47 @@ class FourWayTrafficManager:
                     dt=dt
                 )
 
-        # 6. Physics sub-steps - reduced substep size for smoother motion at 60 Hz
-        SUB_STEP = 0.0166  # ~1/60 second, matching the new tick rate
-        steps    = max(1, round(dt / SUB_STEP))
-        sub_dt   = dt / steps
-        for _ in range(steps):
-            for vehicle in self.vehicles:
-                if vehicle.state == VehicleState.COLLIDED:
-                    continue
-                # Yield-locked vehicles must have ZERO movement — skip physics entirely
-                if vehicle.v2v_yield_locked and self.control_mode == "pure_v2v":
-                    continue
-                self._move_vehicle(vehicle, sub_dt)
+        # Advance lanes front to back. The admission check uses the position
+        # before movement so a fast ungranted vehicle cannot cross the gate.
+        for direction, lane in self.get_vehicles_by_direction().items():
+            sign = -1 if direction in (Direction.NORTH, Direction.WEST) else 1
+            lane.sort(key=lambda v: sign * v.position, reverse=True)
+            stop = self.intersection.get_stop_position(direction)
+            front = None
+            for vehicle in lane:
+                if vehicle.state != VehicleState.COLLIDED:
+                    if self.control_mode == "pure_v2v":
+                        admitted = vehicle.vehicle_id in self.negotiation_engine.confirmed_reservations
+                    else:
+                        admitted = vehicle.vehicle_id in self.intersection.granted_vehicle_ids
+                    before = sign * vehicle.position
+                    self._move_vehicle(vehicle, dt)
+                    limit = float("inf")
+                    if before <= sign * stop and not admitted:
+                        limit = sign * stop
+                    if front is not None:
+                        limit = min(limit, sign * front.position - FOLLOW_MIN_GAP)
+                    if sign * vehicle.position > limit:
+                        vehicle.position = sign * max(before, limit)
+                        vehicle.current_speed = max(0.0, (sign * vehicle.position - before) / dt) if dt else 0.0
+                        if before <= sign * stop and not admitted and limit == sign * stop:
+                            vehicle.set_state(VehicleState.WAITING)
+                front = vehicle
 
-        # 6.5. HARD POSITION CLAMP — last line of defense against handover collisions.
-        # Vehicles from the inactive corridor without grants are physically clamped
-        # at the stop line. They CANNOT advance past it regardless of momentum.
-        active_dirs = self.intersection._active_dirs()
-        for vehicle in self.vehicles:
-            if vehicle.state == VehicleState.COLLIDED:
-                continue
-            vid = vehicle.vehicle_id
-            direction = vehicle.route.source
-            has_grant = vid in self.intersection.granted_vehicle_ids
-
-            # Clamp vehicles WITHOUT grants:
-            #  - CLEARANCE: all non-granted vehicles clamped
-            #  - DRAINING: all non-granted vehicles clamped (even draining corridor)
-            #  - ACTIVE: only inactive corridor non-granted vehicles clamped
-            should_clamp = False
-            if self.intersection._handover_state == "CLEARANCE":
-                if not has_grant:
-                    should_clamp = True
-            elif self.intersection._handover_state == "DRAINING":
-                if not has_grant:
-                    should_clamp = True
-            elif direction not in active_dirs and not has_grant:
-                should_clamp = True
-
-            if self.control_mode == "pure_v2v":
-                # In pure V2V mode, the reservation system's phase/grant logic
-                # is disabled. Instead, clamp yield-LOCKED vehicles at the stop line.
-                # Non-locked vehicles drive freely based on negotiation outcomes.
-                should_clamp = vehicle.v2v_yield_locked
-
-            # Exclude vehicles that have already crossed, are currently inside,
-            # are between the stop line and intersection (already passed stop line),
-            # or are otherwise committed to crossing.
-            if (vehicle.has_exited_intersection or 
-                self.intersection.is_in_intersection(vehicle) or
-                self.intersection.is_between_stop_and_intersection(vehicle) or
-                self.intersection.is_committed_to_cross(vehicle)):
-                should_clamp = False
-
-            if should_clamp:
-                stop_pos = self.intersection.get_stop_position(direction)
-                # Clamp position: vehicle cannot advance past stop line
-                if direction == Direction.NORTH:
-                    # North travels downward (decreasing y); stop_pos is above intersection
-                    if vehicle.position < stop_pos:
-                        vehicle.position = stop_pos
-                        vehicle.current_speed = 0.0
-                        vehicle.target_speed = 0.0
-                elif direction == Direction.SOUTH:
-                    # South travels upward (increasing y); stop_pos is below intersection
-                    if vehicle.position > stop_pos:
-                        vehicle.position = stop_pos
-                        vehicle.current_speed = 0.0
-                        vehicle.target_speed = 0.0
-                elif direction == Direction.EAST:
-                    # East travels rightward (increasing x); stop_pos is left of intersection
-                    if vehicle.position > stop_pos:
-                        vehicle.position = stop_pos
-                        vehicle.current_speed = 0.0
-                        vehicle.target_speed = 0.0
-                else:  # WEST
-                    # West travels leftward (decreasing x); stop_pos is right of intersection
-                    if vehicle.position < stop_pos:
-                        vehicle.position = stop_pos
-                        vehicle.current_speed = 0.0
-                        vehicle.target_speed = 0.0
-
-        # 7. Collision detection (intersection zone only)
         self._detect_collisions()
+        self.intersection.vehicles_inside = {
+            v.vehicle_id for v in self.vehicles
+            if v.state != VehicleState.COLLIDED and self.intersection.is_in_intersection(v)
+        }
+        for vehicle in self.vehicles:
+            if (vehicle.is_emergency and vehicle.entered_at is None
+                    and vehicle.state != VehicleState.COLLIDED
+                    and self.intersection.is_in_intersection(vehicle)):
+                vehicle.entered_at = current_time
+                response = current_time - vehicle.spawned_at
+                self.emergency_response_total += response
+                self.emergency_completed += 1
+                self.last_emergency_response = response
 
         # 8. Remove vehicles that have exited or finished their collision freeze
         to_remove = [v for v in self.vehicles
@@ -472,6 +428,8 @@ class FourWayTrafficManager:
                 self.total_yield_duration += vehicle.yielding_duration
                 self.completed_yield_count += 1
                 vehicle.yielding_duration = 0.0
+
+        return msgs_this_tick
 
     # ── Collision freeze timer ────────────────────────────────────────────────
 
@@ -609,30 +567,13 @@ class FourWayTrafficManager:
             return abs(pos - cx) <= sz
 
     @staticmethod
-    def _are_cross_corridor(va: VehicleAgent, vb: VehicleAgent) -> bool:
-        """Check if two vehicles are from perpendicular corridors (NS vs EW)."""
-        ns_dirs = {Direction.NORTH, Direction.SOUTH}
-        ew_dirs = {Direction.EAST, Direction.WEST}
-        a_ns = va.route.source in ns_dirs
-        b_ns = vb.route.source in ns_dirs
-        return a_ns != b_ns  # One is NS, other is EW
-
-    @staticmethod
     def _aabb_overlap(a: Tuple[float, float, float, float],
                       b: Tuple[float, float, float, float]) -> bool:
         return (a[0] < b[2] and a[2] > b[0] and
                 a[1] < b[3] and a[3] > b[1])
 
     def _detect_collisions(self):
-        """
-        AABB collision detection restricted to the intersection zone.
-        
-        CROSS-CORRIDOR SAFETY: For vehicles from perpendicular corridors
-        (NS vs EW), both must be physically inside the intersection for
-        a collision to be flagged. This prevents false positives from
-        vehicles correctly stopped just outside the boundary whose AABBs
-        slightly overlap due to lane offset geometry.
-        """
+        """Count each new pair overlap near the intersection."""
         # Only consider vehicles near the intersection
         candidates = [v for v in self.vehicles if self._is_near_intersection(v)]
         n = len(candidates)
@@ -652,16 +593,6 @@ class FourWayTrafficManager:
                 if (va.state == VehicleState.COLLIDED and
                         vb.state == VehicleState.COLLIDED):
                     continue
-
-                # CROSS-CORRIDOR FILTER: For perpendicular corridor pairs,
-                # only flag collision when BOTH are inside the intersection.
-                # A vehicle stopped just outside the boundary is safe even if
-                # its AABB barely overlaps with a crossing vehicle's AABB.
-                if self._are_cross_corridor(va, vb):
-                    a_inside = self.intersection.is_in_intersection(va)
-                    b_inside = self.intersection.is_in_intersection(vb)
-                    if not (a_inside and b_inside):
-                        continue
 
                 pair = frozenset((va.vehicle_id, vb.vehicle_id))
 
@@ -754,6 +685,9 @@ class FourWayTrafficManager:
                             print(f"[ERROR] Failed to write collision diagnostics: {ex}")
 
                         for v in (va, vb):
+                            if not v.in_collision and not v.has_exited_intersection:
+                                self.failed_crossings += 1
+                                self.emergency_failed += int(v.is_emergency and v.entered_at is None)
                             v.in_collision            = True
                             v.state                   = VehicleState.COLLIDED
                             v.agent_state             = AgentState.COLLIDED
@@ -827,6 +761,7 @@ class FourWayTrafficManager:
         return [
             {
                 "id":          v.vehicle_id,
+                "vehicle_type": v.vehicle_type,
                 "source":      v.route.source,
                 "destination": v.route.destination,
                 "turn_type":   v.route.turn_type,
@@ -868,26 +803,57 @@ class FourWayTrafficManager:
         safe_crossings = self.intersection.total_safe_crossings
         collisions = max(0, self.total_collisions)
         
-        # Total attempts = successful crossings + collisions
-        # This gives us the true pass/fail rate
-        total_attempts = safe_crossings + collisions
-        
-        # Calculate passing accuracy: safe crossings as percentage of all attempts
-        if total_attempts > 0:
-            accuracy = round((safe_crossings / total_attempts) * 100.0, 1)
-        else:
-            accuracy = 100.0  # No attempts yet = perfect score
-        
-        accuracy = max(0.0, min(100.0, accuracy))
+        # Each vehicle contributes one crossing outcome. A collision event
+        # can involve two failed vehicles.
+        total_attempts = safe_crossings + self.failed_crossings
+        accuracy = round(100.0 * safe_crossings / total_attempts, 1) if total_attempts else None
+
 
         return {
             "total_collisions":        collisions,
             "total_crossing_attempts": total_attempts,
             "total_safe_crossings":    safe_crossings,
-            "total_failed_crossings":  collisions,  # Failed = collisions
+            "total_failed_crossings":  self.failed_crossings,
             "safety_accuracy_pct":     accuracy,
             "currently_colliding":     len(self._active_collision_pairs),
             "deadlock_recoveries":     self.intersection.deadlock_recoveries,
+        }
+
+    def _update_emergency_priority(self):
+        """Request priority when the head of an emergency lane can be served."""
+        def pending(vehicle):
+            return (vehicle.state != VehicleState.COLLIDED
+                    and not self.intersection.is_clear_for_admission(vehicle))
+
+        if self.priority_vehicle is not None and pending(self.priority_vehicle):
+            return
+
+        ready_lanes = {
+            vehicle.route.source for vehicle in self.vehicles
+            if 0 <= self.intersection.get_distance_to_stop_line(vehicle) <= EMERGENCY_REQUEST_DISTANCE
+        }
+        self.priority_vehicle = next(
+            (vehicle for vehicle in self.vehicles if vehicle.is_emergency and pending(vehicle)
+             and (self.intersection.get_distance_to_stop_line(vehicle) < 0
+                  or vehicle.route.source in ready_lanes)),
+            None,
+        )
+
+    def get_emergency_stats(self) -> dict:
+        active_priority = self.priority_vehicle
+        return {
+            "dispatched": self.emergency_spawned,
+            "reached_intersection": self.emergency_completed,
+            "failed_before_entry": self.emergency_failed,
+            "priority_vehicle_id": active_priority.vehicle_id if active_priority else None,
+            "priority_direction": active_priority.route.source if active_priority else None,
+            "last_response_seconds": (
+                round(self.last_emergency_response, 2) if self.last_emergency_response is not None else None
+            ),
+            "average_response_seconds": (
+                round(self.emergency_response_total / self.emergency_completed, 2)
+                if self.emergency_completed else None
+            ),
         }
 
     def get_v2v_stats(self) -> dict:
@@ -950,6 +916,7 @@ class FourWayTrafficManager:
             "negotiations_initiated": self.negotiation_engine.negotiations_initiated,
             "successful_negotiations": self.negotiation_engine.successful_negotiations,
             "yield_decisions": self.negotiation_engine.yield_decisions,
+            "completed_negotiations": self.negotiation_engine.completed_negotiation_count,
             "active_negotiations": len(self.negotiation_engine.active_negotiations),
             "average_negotiation_duration": round(avg_neg_dur, 2),
             "average_yield_duration": round(avg_yield_dur, 2),
