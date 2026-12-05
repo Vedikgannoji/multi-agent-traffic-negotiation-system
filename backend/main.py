@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # Add parent directory to path so we can import simulation modules
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from simulation.fourway_intersection import FourWayIntersection
 from simulation.fourway_traffic_manager import FourWayTrafficManager
 from simulation.direction import Direction
+from simulation.highway import HighwaySimulation, compare_highway_modes
 
 # --- Global simulation state ---
 intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
@@ -28,6 +29,8 @@ manager = FourWayTrafficManager(intersection, road_length=500.0)
 simulation_lock = threading.Lock()
 simulation_running = False
 simulation_paused = False
+highway = HighwaySimulation()
+active_scenario = "intersection"
 
 # Configuration - reduced for better visibility and control
 TARGET_VEHICLE_COUNT = 4  # Default target
@@ -49,7 +52,7 @@ async def lifespan(_app):
         simulation_running = False
         thread.join()
 
-app = FastAPI(title="4-Way Intersection Traffic Simulation API with Testing Controls", lifespan=lifespan)
+app = FastAPI(title="Multi-Agent Traffic Simulation API", lifespan=lifespan)
 
 # Enable CORS for frontend
 app.add_middleware(
@@ -77,6 +80,26 @@ class ControlModeRequest(BaseModel):
     """Request model for updating simulation control mode."""
     mode: str  # "assisted" or "pure_v2v"
 
+class ScenarioRequest(BaseModel):
+    scenario: Literal["intersection", "highway"]
+
+
+class HighwayRunRequest(BaseModel):
+    seed: int = Field(42, ge=0, le=999999)
+    density: Literal["light", "steady", "dense"] = "steady"
+    v2v_enabled: bool = True
+
+
+class HighwayControlRequest(BaseModel):
+    paused: bool | None = None
+    speed: float | None = Field(None, ge=0.25, le=16, allow_inf_nan=False)
+
+
+class HighwaySpawnRequest(BaseModel):
+    lane: Literal["right", "left", "ramp"]
+    speed: float = Field(22.0, ge=5, le=30, allow_inf_nan=False)
+
+
 # --- Simulation thread ---
 def simulation_loop():
     """
@@ -101,7 +124,10 @@ def simulation_loop():
         real_dt = min(real_dt, 0.1)
 
         with simulation_lock:
-            if not simulation_paused:
+            if active_scenario == "highway":
+                if not highway.paused:
+                    highway.advance(real_dt * highway.speed)
+            elif not simulation_paused:
                 # dt = real elapsed time × speed multiplier
                 manager.update(dt=real_dt * simulation_speed)
 
@@ -140,44 +166,48 @@ def home():
 
 @app.get("/simulation/state")
 def get_simulation_state():
-    """Return consolidated simulation state in a single payload to minimize network request overhead."""
+    """Return the intersection snapshot, even while another scenario is active."""
     with simulation_lock:
-        vehicles_state = manager.get_state()
-        intersection_state = intersection.get_state()
-        safety_stats = manager.get_safety_stats()
-        agent_state_counts = manager.get_agent_state_counts()
-        v2v_stats = manager.get_v2v_stats()
-        emergency = manager.get_emergency_stats()
-        conflict_edges = list(manager.negotiation_engine.conflict_edges)
-        v2v_log = list(manager.negotiation_engine.message_console_log)
-        run_id = manager.run_id
-        sim_time = manager._sim_time
-        timestamp = time.time()
-        
-        # Format active negotiations list
-        active_neg_list = []
-        for key, data in manager.negotiation_engine.active_negotiations.items():
-            active_neg_list.append({
-                "vehicle_a": data["vehicle_a"],
-                "vehicle_b": data["vehicle_b"],
-                "priority_a": round(data["priority_a"], 2),
-                "priority_b": round(data["priority_b"], 2),
-                "winner": data.get("winner"),
-                "yielding": data.get("yielding"),
-                "age": round(manager._sim_time - data["start_time"], 2)
-            })
-            
-        control_status = {
-            "running":               simulation_running,
-            "paused":                simulation_paused,
-            "speed":                 simulation_speed,
-            "target_vehicle_count":  TARGET_VEHICLE_COUNT,
-            "max_vehicle_count":     MAX_VEHICLE_COUNT,
-            "current_vehicle_count": len(manager.vehicles),
-            "total_spawned":         manager.total_spawned,
-            "control_mode":          manager.control_mode,
-        }
-    
+        return _intersection_snapshot()
+
+
+def _intersection_snapshot():
+    vehicles_state = manager.get_state()
+    intersection_state = intersection.get_state()
+    safety_stats = manager.get_safety_stats()
+    agent_state_counts = manager.get_agent_state_counts()
+    v2v_stats = manager.get_v2v_stats()
+    emergency = manager.get_emergency_stats()
+    conflict_edges = list(manager.negotiation_engine.conflict_edges)
+    v2v_log = list(manager.negotiation_engine.message_console_log)
+    run_id = manager.run_id
+    sim_time = manager._sim_time
+    timestamp = time.time()
+
+    # Format active negotiations list
+    active_neg_list = []
+    for key, data in manager.negotiation_engine.active_negotiations.items():
+        active_neg_list.append({
+            "vehicle_a": data["vehicle_a"],
+            "vehicle_b": data["vehicle_b"],
+            "priority_a": round(data["priority_a"], 2),
+            "priority_b": round(data["priority_b"], 2),
+            "winner": data.get("winner"),
+            "yielding": data.get("yielding"),
+            "age": round(manager._sim_time - data["start_time"], 2)
+        })
+
+    control_status = {
+        "running":               simulation_running,
+        "paused":                simulation_paused,
+        "speed":                 simulation_speed,
+        "target_vehicle_count":  TARGET_VEHICLE_COUNT,
+        "max_vehicle_count":     MAX_VEHICLE_COUNT,
+        "current_vehicle_count": len(manager.vehicles),
+        "total_spawned":         manager.total_spawned,
+        "control_mode":          manager.control_mode,
+    }
+
     return {
         "vehicles": vehicles_state,
         "intersection": intersection_state,
@@ -193,6 +223,63 @@ def get_simulation_state():
         "run_id": run_id,
         "timestamp": timestamp
     }
+
+
+
+@app.get("/dashboard/state")
+def get_dashboard_state():
+    with simulation_lock:
+        if active_scenario == "highway":
+            return highway.get_state()
+        return {"scenario": "intersection", **_intersection_snapshot()}
+
+
+@app.post("/control/scenario")
+def select_scenario(request: ScenarioRequest):
+    global active_scenario
+    with simulation_lock:
+        active_scenario = request.scenario
+        return {"scenario": active_scenario}
+
+
+@app.get("/highway/state")
+def get_highway_state():
+    with simulation_lock:
+        return highway.get_state()
+
+
+@app.post("/highway/run")
+def start_highway_run(request: HighwayRunRequest):
+    global highway
+    with simulation_lock:
+        fresh_run = HighwaySimulation(request.seed, request.density, request.v2v_enabled)
+        fresh_run.speed = highway.speed
+        highway = fresh_run
+        return highway.get_state()
+
+
+@app.post("/highway/control")
+def update_highway_control(request: HighwayControlRequest):
+    with simulation_lock:
+        if request.paused is not None:
+            highway.paused = request.paused
+        if request.speed is not None:
+            highway.speed = request.speed
+        return highway.get_state()["control"]
+
+
+@app.post("/highway/spawn")
+def spawn_highway_vehicle(request: HighwaySpawnRequest):
+    with simulation_lock:
+        vehicle = highway.spawn(request.lane, request.speed)
+        if vehicle is None:
+            raise HTTPException(status_code=409, detail="Wait for the selected entry lane to clear.")
+        return {"id": vehicle.vehicle_id}
+
+
+@app.post("/highway/compare")
+def compare_highway(request: HighwayRunRequest):
+    return compare_highway_modes(request.seed, request.density)
 
 
 @app.get("/traffic/state")
