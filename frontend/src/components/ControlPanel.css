@@ -293,3 +293,55 @@
   font-size: 0.7rem;
   color: #94a3b8;
 }
+
+.cp-error {
+  margin: 0;
+  padding: 0.5rem;
+  border-radius: 0.375rem;
+  color: #991b1b;
+  background: #fef2f2;
+  font-size: 0.75rem;
+}
+
+.cp-vehicle-type {
+  display: grid;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+  color: #475569;
+  font-size: 0.75rem;
+}
+
+.cp-vehicle-type select {
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.375rem;
+  color: #0f172a;
+  background: #fff;
+  font: inherit;
+}
+
+.cp-emergency-status {
+  margin: 0.4rem 0;
+  color: #92400e;
+  font-size: 0.75rem;
+}
+
+.cp-emergency-metrics {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  color: #475569;
+  font-size: 0.75rem;
+}
+
+.cp-emergency-metrics div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.cp-emergency-metrics dd {
+  margin: 0;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
