@@ -9,101 +9,73 @@ const POLL_INTERVAL = 100;
 
 export default function App() {
   const [simulationState, setSimulationState] = useState(null);
-  const [roadInfo, setRoadInfo] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
-  const [currentTab, setCurrentTab] = useState('traffic');
+  const [selectedTab, setCurrentTab] = useState('traffic');
+  const [controlError, setControlError] = useState('');
   const [history, setHistory] = useState([]);
   
-  const tickCounterRef = useRef(0);
+  const lastSampleRef = useRef(null);
+  const lastSnapshotRef = useRef(null);
+  const requestIdRef = useRef(0);
   const consoleEndRef = useRef(null);
 
   const fetchState = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
     try {
       const res = await fetch(`${API_URL}/simulation/state`);
       if (!res.ok) throw new Error('API error');
       const data = await res.json();
+      if (requestId !== requestIdRef.current) return;
+      const previous = lastSnapshotRef.current;
+      lastSnapshotRef.current = data;
       setSimulationState(data);
       setIsConnected(true);
 
-      // Accumulate history every 1.0 second (10 polling ticks)
-      tickCounterRef.current += 1;
-      if (tickCounterRef.current >= 10) {
-        tickCounterRef.current = 0;
-        
-        setHistory(prevHistory => {
-          const prevItem = prevHistory[prevHistory.length - 1];
-          const currentSafeCrossings = data.safety?.total_safe_crossings ?? 0;
-          const currentNegotiations = data.v2v?.negotiations_initiated ?? 0;
-          const currentYields = data.v2v?.yield_decisions ?? 0;
-
-          const deltaSafeCrossings = prevItem ? Math.max(0, currentSafeCrossings - prevItem._rawSafeCrossings) : 0;
-          const deltaNegotiations = prevItem ? Math.max(0, currentNegotiations - prevItem._rawNegotiations) : 0;
-          const deltaYields = prevItem ? Math.max(0, currentYields - prevItem._rawYields) : 0;
-
-          const newItem = {
-            timestamp: data.timestamp,
-            throughput: deltaSafeCrossings,
-            negotiations: deltaNegotiations,
-            yields: deltaYields,
-            messagesPerSecond: data.v2v?.messages_per_second ?? 0,
-            safetyAccuracy: data.safety?.safety_accuracy_pct ?? 100,
-            approaching: data.agent_states?.approaching ?? 0,
-            waiting: data.agent_states?.waiting ?? 0,
-            crossing: data.agent_states?.crossing ?? 0,
-            negotiating: data.agent_states?.negotiating ?? 0,
-            yielding: data.agent_states?.yielding ?? 0,
-            _rawSafeCrossings: currentSafeCrossings,
-            _rawNegotiations: currentNegotiations,
-            _rawYields: currentYields
-          };
-
-          const newHistory = [...prevHistory, newItem];
-          return newHistory.length > 40 ? newHistory.slice(newHistory.length - 40) : newHistory;
-        });
+      if (previous && (previous.run_id !== data.run_id || previous.sim_time > data.sim_time)) {
+        lastSampleRef.current = null;
+        setHistory([]);
       }
-    } catch (_) {
-      setIsConnected(false);
+      const sample = lastSampleRef.current;
+      const elapsed = sample ? data.sim_time - sample.sim_time : 0;
+      if (sample && data.timestamp - sample.timestamp < 1) return;
+      if (sample && elapsed <= 0) return;
+
+      lastSampleRef.current = data;
+      const completed = data.intersection?.total_crossings ?? data.safety.total_safe_crossings;
+      const previousCompleted = sample?.intersection?.total_crossings ?? sample?.safety.total_safe_crossings ?? completed;
+      const newItem = {
+        throughput: elapsed ? Math.max(0, completed - previousCompleted) / elapsed : 0,
+        negotiations: elapsed ? (data.v2v.completed_negotiations - sample.v2v.completed_negotiations) / elapsed : 0,
+        messagesPerSecond: data.v2v.messages_per_second,
+        safetyAccuracy: data.safety.safety_accuracy_pct,
+        negotiating: data.agent_states.negotiating,
+        yielding: data.agent_states.yielding,
+      };
+      setHistory(items => [...items.slice(-39), newItem]);
+    } catch {
+      if (requestId === requestIdRef.current) setIsConnected(false);
     }
   }, []);
 
-  // Fetch initial road configuration once
+  // Schedule the next poll after the current request finishes.
   useEffect(() => {
-    fetch(`${API_URL}/traffic/info`)
-      .then(r => {
-        if (!r.ok) throw new Error();
-        return r.json();
-      })
-      .then(d => {
-        setRoadInfo(d);
-        setIsConnected(true);
-      })
-      .catch(() => setIsConnected(false));
-  }, []);
-
-  // High-frequency polling loop
-  useEffect(() => {
-    if (!isConnected) {
-      const id = setInterval(fetchState, 1000);
-      return () => clearInterval(id);
+    let stopped = false;
+    let timer;
+    async function poll() {
+      await fetchState();
+      if (!stopped) timer = setTimeout(poll, isConnected ? POLL_INTERVAL : 1000);
     }
-    fetchState();
-    const id = setInterval(fetchState, POLL_INTERVAL);
-    return () => clearInterval(id);
+    timer = setTimeout(poll, 0);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, [isConnected, fetchState]);
 
-  // Handle manual mode changes to update active tab validity
   const control = simulationState?.control || null;
-  const controlMode = control?.control_mode || "assisted";
-
-  useEffect(() => {
-    const validTabs = controlMode === 'pure_v2v' 
-      ? ['traffic', 'safety', 'v2v', 'intent', 'negotiation', 'live_feed']
-      : ['traffic', 'safety'];
-    
-    if (!validTabs.includes(currentTab)) {
-      setCurrentTab('traffic');
-    }
-  }, [controlMode, currentTab]);
+  const controlMode = control?.control_mode || 'assisted';
+  const currentTab = controlMode === 'pure_v2v' || ['traffic', 'safety'].includes(selectedTab)
+    ? selectedTab : 'traffic';
 
   // Console automatic scrolling when on live feed tab
   useEffect(() => {
@@ -114,22 +86,29 @@ export default function App() {
 
   // Unified callback to execute control actions and immediately pull state
   const handleControlAction = useCallback(async (actionPath, method = 'POST', body = null) => {
+    setControlError('');
     try {
       const options = { method };
       if (body) {
         options.headers = { 'Content-Type': 'application/json' };
         options.body = JSON.stringify(body);
       }
-      await fetch(`${API_URL}${actionPath}`, options);
+      const response = await fetch(`${API_URL}${actionPath}`, options);
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(typeof error.detail === 'string' ? error.detail : 'Invalid simulation request.');
+      }
       await fetchState();
-    } catch (_) {}
+    } catch (error) {
+      setControlError(error.message);
+    }
   }, [fetchState]);
 
   // Helper to parse console log text and return color-coded CSS class
   const getConsoleLogClass = (text) => {
     const lower = text.toLowerCase();
     if (lower.includes('yielding') || lower.includes('yield')) return 'console-text yield';
-    if (lower.includes('intent:')) return 'console-text intent';
+    if (lower.includes('intent')) return 'console-text intent';
     if (lower.includes('priority')) return 'console-text priority';
     if (lower.includes('proceeding') || lower.includes('proceed')) return 'console-text proceed';
     return 'console-text';
@@ -137,16 +116,18 @@ export default function App() {
 
   // ─── Extract Simulation Data ───────────────────────────────────────────────
   const vehicles = simulationState?.vehicles || [];
-  const safety = simulationState?.safety || { total_collisions: 0, total_safe_crossings: 0, total_failed_crossings: 0, safety_accuracy_pct: 100 };
+  const safety = simulationState?.safety || { total_collisions: 0, total_safe_crossings: 0, total_failed_crossings: 0, safety_accuracy_pct: null };
   const v2v = simulationState?.v2v || {};
   const activeNegotiations = simulationState?.active_negotiations || [];
   const v2vLog = simulationState?.v2v_log || [];
 
   // Density count metrics
   const totalVehicles = vehicles.length;
-  const waitingCount = vehicles.filter(v => v.agent_state === 'waiting').length;
+  const waitingCount = vehicles.filter(v => ['waiting', 'yielding'].includes(v.agent_state) && v.speed < 0.3).length;
   const crossingCount = vehicles.filter(v => v.agent_state === 'crossing').length;
-  const movingCount = totalVehicles - waitingCount;
+  const movingCount = vehicles.filter(v => v.speed >= 0.3).length;
+  const negotiationSuccess = v2v.completed_negotiations
+    ? 100 * v2v.successful_negotiations / v2v.completed_negotiations : null;
   
   const totalWaitTime = vehicles.reduce((sum, v) => sum + (v.waiting_time || 0), 0);
   const avgWaitTime = totalVehicles > 0 ? (totalWaitTime / totalVehicles).toFixed(1) : "0.0";
@@ -176,9 +157,9 @@ export default function App() {
         <div className="app-center">
           <div className="canvas-card">
             <TrafficSimulation 
+              key={simulationState?.run_id}
               backendVehicles={vehicles}
               intersectionState={simulationState?.intersection || null}
-              roadInfo={roadInfo}
               isConnected={isConnected}
               conflictEdges={simulationState?.conflict_edges || []}
             />
@@ -188,6 +169,7 @@ export default function App() {
               simulationState={simulationState}
               isConnected={isConnected}
               onControlAction={handleControlAction}
+              controlError={controlError}
             />
           </div>
         </div>
@@ -271,7 +253,7 @@ export default function App() {
                 </div>
                 <div className="charts-grid">
                   <div className="chart-card">
-                    <span className="chart-card-title">Throughput Delta Rate (Vehicles/s)</span>
+                    <span className="chart-card-title">Throughput (Vehicles per Simulated Second)</span>
                     <LineChart data={history.map(h => h.throughput)} stroke="#2563eb" fill="rgba(37, 99, 235, 0.06)" />
                   </div>
                   <div className="chart-card">
@@ -282,7 +264,9 @@ export default function App() {
                         { label: 'Waiting', value: vehicles.filter(v => v.agent_state === 'waiting').length },
                         { label: 'Crossing', value: vehicles.filter(v => v.agent_state === 'crossing').length },
                         { label: 'Negotiating', value: vehicles.filter(v => v.agent_state === 'negotiating').length },
-                        { label: 'Yielding', value: vehicles.filter(v => v.agent_state === 'yielding').length }
+                        { label: 'Yielding', value: simulationState?.agent_states.yielding ?? 0 },
+                        { label: 'Exited', value: simulationState?.agent_states.exited ?? 0 },
+                        { label: 'Collided', value: simulationState?.agent_states.collided ?? 0 }
                       ]} 
                       color="#2563eb" 
                     />
@@ -314,7 +298,7 @@ export default function App() {
                   <div className="metric-card">
                     <span className="metric-card-label">Passing Accuracy</span>
                     <span className="metric-card-value">
-                      {safety.safety_accuracy_pct}%
+                      {safety.safety_accuracy_pct == null ? '—' : `${safety.safety_accuracy_pct}%`}
                     </span>
                   </div>
                   <div className="metric-card">
@@ -325,14 +309,14 @@ export default function App() {
                 <div className="charts-grid">
                   <div className="chart-card">
                     <span className="chart-card-title">Safety Passing Accuracy Trend (%)</span>
-                    <LineChart data={history.map(h => h.safetyAccuracy)} minVal={0} maxVal={100} stroke="#10b981" fill="rgba(16, 185, 129, 0.05)" />
+                    <LineChart data={history.map(h => h.safetyAccuracy).filter(value => value != null)} minVal={0} maxVal={100} stroke="#10b981" fill="rgba(16, 185, 129, 0.05)" />
                   </div>
                   <div className="chart-card">
-                    <span className="chart-card-title">Crossings vs Collisions</span>
+                    <span className="chart-card-title">Vehicle Crossing Outcomes</span>
                     <BarChart 
                       data={[
-                        { label: 'Safe Crossings', value: safety.total_safe_crossings },
-                        { label: 'Collisions', value: safety.total_collisions }
+                        { label: 'Safe', value: safety.total_safe_crossings, color: '#059669' },
+                        { label: 'Failed', value: safety.total_failed_crossings, color: '#ef4444' }
                       ]} 
                       color="#ef4444" 
                     />
@@ -485,18 +469,18 @@ export default function App() {
                 </div>
                 <div className="charts-grid">
                   <div className="chart-card">
-                    <span className="chart-card-title">Negotiation Resolution Rate over time</span>
+                    <span className="chart-card-title">Completed Negotiations per Simulated Second</span>
                     <LineChart data={history.map(h => h.negotiations)} stroke="#8b5cf6" fill="rgba(139, 92, 246, 0.05)" />
                   </div>
                   <div className="chart-card">
                     <span className="chart-card-title">Negotiation Success Rate</span>
                     <div className="negotiation-ring-layout">
-                      <ProgressRing 
-                        percentage={v2v.negotiations_initiated > 0 ? (v2v.successful_negotiations / v2v.negotiations_initiated) * 100 : 100}
+                      {negotiationSuccess == null ? <p>No completed negotiations yet.</p> : <ProgressRing
+                        percentage={negotiationSuccess}
                         color="#8b5cf6"
                         size={120}
-                        label="Resolved / Initiated"
-                      />
+                        label="Successful / Completed"
+                      />}
                     </div>
                   </div>
                 </div>
@@ -515,7 +499,7 @@ export default function App() {
                     ) : (
                       v2vLog.map((log, idx) => (
                         <div key={idx} className="console-row">
-                          <span className="console-time">[{new Date(dataTimestampToDate(log.timestamp)).toLocaleTimeString()}]</span>
+                          <span className="console-time">[{log.timestamp.toFixed(2)}s sim]</span>
                           <span className={getConsoleLogClass(log.text)}>{log.text}</span>
                         </div>
                       ))
@@ -565,10 +549,4 @@ export default function App() {
       </main>
     </div>
   );
-}
-
-// Helper to format simulated epoch timestamp to local Javascript date
-function dataTimestampToDate(sec) {
-  // If simulated relative time, translate to virtual clock time or use relative seconds
-  return Date.now();
 }
