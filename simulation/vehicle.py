@@ -41,6 +41,8 @@ class VehicleAgent:
     Autonomous vehicle agent with state machine.
     Phase 1: State transitions without negotiation or V2V communication.
     """
+    LENGTH = 24.0  # metres
+
     # Physics constants
     MAX_ACCELERATION      = 2.5   # m/s²
     MAX_DECELERATION      = 4.0   # m/s²
@@ -55,10 +57,14 @@ class VehicleAgent:
     SPEED_THRESHOLD_MOVING = 0.7       # Exit WAITING when speed exceeds this
 
     def __init__(self, vehicle_id: int, route: Route, position: float = 0.0,
-                 desired_speed: float = None, max_speed: float = 25.0):
+                 desired_speed: float = None, max_speed: float = 25.0,
+                 vehicle_type: str = "standard", spawned_at: float = 0.0):
         # Core identity
         self.vehicle_id   = vehicle_id
         self.route        = route
+        self.vehicle_type = vehicle_type
+        self.spawned_at = spawned_at
+        self.entered_at = None
         
         # Physics
         self.position     = position
@@ -132,6 +138,10 @@ class VehicleAgent:
         self.conflict_group = []           # List of vehicle IDs in the conflict group
         self.negotiating_with = []         # List of vehicle IDs currently negotiating with
         self.reason_for_yield = ""         # Diagnostic yield reasoning
+
+    @property
+    def is_emergency(self) -> bool:
+        return self.vehicle_type != "standard"
 
     @property
     def speed(self) -> float:
@@ -232,7 +242,7 @@ class VehicleAgent:
                 return
 
         # If the vehicle has fully clear/exited the intersection, it goes to EXITED
-        if self.has_exited_intersection or self.is_past_intersection(intersection_center_x, intersection_center_y):
+        if self.has_exited_intersection:
             self._transition_to(AgentState.EXITED)
             self.yielding_visual_timer = 0.0
             self.waiting_time = 0.0
@@ -375,6 +385,7 @@ class VehicleAgent:
                 "negotiation_priority": self.negotiation_priority,
                 "negotiation_outcome": self.negotiation_outcome,
                 "eta": self.estimated_entry_time,
+                "vehicle_type": self.vehicle_type,
                 "reservation_state": self.reservation_state,
                 "reservation_entry_time": self.reservation_entry_time,
                 "reservation_exit_time": self.reservation_exit_time
@@ -397,19 +408,23 @@ class VehicleAgent:
         my_x, my_y = self.get_2d_position(center_x, center_y, lane_offset)
         
         for msg in messages:
-            self.message_inbox.append(msg)
-            if msg.message_type == MessageType.STATUS:
-                sender_dir = msg.payload.get("direction")
-                sender_pos = msg.payload.get("position")
-                if sender_dir is not None and sender_pos is not None:
-                    sender_x, sender_y = self.calculate_2d_position(sender_dir, sender_pos, center_x, center_y, lane_offset)
-                    import math
-                    dist = math.sqrt((my_x - sender_x) ** 2 + (my_y - sender_y) ** 2)
-                    if dist <= range_threshold:
-                        self.known_agents[msg.sender_id] = msg.payload
-                    else:
-                        # Prune if too far
-                        self.known_agents.pop(msg.sender_id, None)
+            if msg.message_type != MessageType.STATUS:
+                if msg.sender_id in self.known_agents:
+                    self.message_inbox.append(msg)
+                continue
+
+            sender_dir = msg.payload.get("direction")
+            sender_pos = msg.payload.get("position")
+            if sender_dir is None or sender_pos is None:
+                continue
+            sender_x, sender_y = self.calculate_2d_position(
+                sender_dir, sender_pos, center_x, center_y, lane_offset
+            )
+            if (my_x - sender_x) ** 2 + (my_y - sender_y) ** 2 <= range_threshold ** 2:
+                self.message_inbox.append(msg)
+                self.known_agents[msg.sender_id] = msg.payload
+            else:
+                self.known_agents.pop(msg.sender_id, None)
 
     def update_awareness(self, center_x: float = 250.0, center_y: float = 250.0, lane_offset: float = 12.0):
         """Update awareness properties based on current known_agents."""
