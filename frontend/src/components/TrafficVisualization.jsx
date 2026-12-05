@@ -134,7 +134,7 @@ function FourWayIntersectionView({ vehicles, intersectionState, roadInfo }) {
         />
 
         {/* Vehicles */}
-        {Object.entries(vehiclesByDirection).map(([direction, dirVehicles]) =>
+        {Object.values(vehiclesByDirection).map((dirVehicles) =>
           dirVehicles.map(vehicle => (
             <VehicleSVG
               key={vehicle.id}
@@ -206,7 +206,7 @@ function Road({ direction, centerX, centerY, size, roadLength }) {
   return null;
 }
 
-function VehicleSVG({ vehicle, centerX, centerY, roadLength }) {
+function VehicleSVG({ vehicle, centerX, centerY }) {
   const { source, position, state, turn_type } = vehicle;
 
   // Calculate vehicle position on screen
