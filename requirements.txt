@@ -1,5 +1,5 @@
 # Multi-Agent Traffic Negotiation Simulator - Backend Dependencies
-# Python 3.8+
+# Python 3.12 with these dependency pins
 
 # Web Framework
 fastapi==0.104.1
