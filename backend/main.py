@@ -97,7 +97,8 @@ class HighwayControlRequest(BaseModel):
 
 class HighwaySpawnRequest(BaseModel):
     lane: Literal["right", "left", "ramp"]
-    speed: float = Field(22.0, ge=5, le=30, allow_inf_nan=False)
+    speed: float | None = Field(None, ge=5, le=30, allow_inf_nan=False)
+    vehicle_type: Literal["standard", "ambulance", "fire_truck", "police"] = "standard"
 
 
 # --- Simulation thread ---
@@ -271,10 +272,11 @@ def update_highway_control(request: HighwayControlRequest):
 @app.post("/highway/spawn")
 def spawn_highway_vehicle(request: HighwaySpawnRequest):
     with simulation_lock:
-        vehicle = highway.spawn(request.lane, request.speed)
+        speed = request.speed if request.speed is not None else (22.0 if request.vehicle_type == "standard" else 29.0)
+        vehicle = highway.spawn(request.lane, speed, request.vehicle_type)
         if vehicle is None:
             raise HTTPException(status_code=409, detail="Wait for the selected entry lane to clear.")
-        return {"id": vehicle.vehicle_id}
+        return {"id": vehicle.vehicle_id, "vehicle_type": vehicle.vehicle_type}
 
 
 @app.post("/highway/compare")

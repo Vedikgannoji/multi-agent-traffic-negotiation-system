@@ -21,6 +21,7 @@ VEHICLE_LENGTH = 5.0
 RAMP_STOP = WAIT_LINE - VEHICLE_LENGTH / 2
 RAMP_REQUEST_DISTANCE = 65.0
 RADIO_RANGE = 110.0
+EMERGENCY_BEACON_INTERVAL = 0.5
 MERGE_HOLD_POSITION = RAMP_STOP - 16.0
 MERGE_HOLD_DELAY = 7.0
 APPROACH_DECELERATION = 2.5
@@ -64,6 +65,7 @@ class Maneuver:
     peers: tuple[int, ...] = ()
     pass_target: int | None = None
     grant_peer: int | None = None
+    priority_for: int | None = None
 
     @property
     def eta(self):
@@ -78,8 +80,9 @@ class HighwayVehicle(VehicleAgent):
 
     LENGTH = VEHICLE_LENGTH
 
-    def __init__(self, vehicle_id, lane, position, speed, spawned_at):
-        super().__init__(vehicle_id, Route("west", "east"), position, speed, 32.0, spawned_at=spawned_at)
+    def __init__(self, vehicle_id, lane, position, speed, spawned_at, vehicle_type="standard"):
+        super().__init__(vehicle_id, Route("west", "east"), position, speed, 32.0,
+                         vehicle_type=vehicle_type, spawned_at=spawned_at)
         self.lane = lane
         self.speed = speed
         self.target_lane = None
@@ -124,6 +127,8 @@ class HighwaySimulation:
         self.bus = MessageBus()
         self.requests = {}
         self.gap_offers = {}
+        self.emergency_yields = {}
+        self.last_emergency_response = None
         self.events = deque(maxlen=32)
         self._rng = {lane: random.Random(seed * 31 + index) for index, lane in enumerate(LANES)}
         self._arrivals = dict(zip(LANES, (0.0, 1.0, 3.0)))
@@ -134,6 +139,8 @@ class HighwaySimulation:
             ramp_arrivals=0, merges=0, merge_delay_sum=0.0, exited=0,
             hard_brakes=0, collisions=0, lane_changes=0, overtakes=0,
             messages=0, expired_requests=0, revoked_grants=0,
+            emergency_dispatched=0, emergency_completed=0, emergency_yields=0,
+            emergency_response_sum=0.0,
         )
 
     def advance(self, elapsed):
@@ -154,16 +161,24 @@ class HighwaySimulation:
         self._finish_changes()
         self._remove_departures()
 
-    def spawn(self, lane, speed):
+    def spawn(self, lane, speed, vehicle_type="standard"):
         position = RAMP_START if lane == "ramp" else 0.0
-        if any(lane in v.occupied_lanes and v.position - position < VEHICLE_LENGTH + 12
-               for v in self.vehicles):
+        front = min((v for v in self.vehicles if lane in v.occupied_lanes),
+                    key=lambda v: v.position, default=None)
+        if front is not None and front.position - position < VEHICLE_LENGTH + 12:
             return None
-        vehicle = HighwayVehicle(self._next_id, lane, position, speed, self.sim_time)
+        vehicle = HighwayVehicle(self._next_id, lane, position, speed, self.sim_time, vehicle_type)
+        if front is not None:
+            room = front.position - position - VEHICLE_LENGTH - BUMPER_GAP
+            entry_speed = math.sqrt(front.speed ** 2 + 2 * APPROACH_DECELERATION * room)
+            vehicle.speed = min(speed, entry_speed)
         self._next_id += 1
         self.vehicles.append(vehicle)
         if lane == "ramp":
             self.metrics["ramp_arrivals"] += 1
+        if vehicle.is_emergency:
+            self.metrics["emergency_dispatched"] += 1
+            self._emergency_event(vehicle, f"{vehicle_type.replace('_', ' ').capitalize()} dispatched")
         return vehicle
 
     def _feed_traffic(self):
@@ -233,11 +248,45 @@ class HighwaySimulation:
             return None
         return leader
 
-    def _intent(self, v, lanes, vehicles, ramp_head):
+    def _emergency_corridor(self, lanes):
+        """Identify left-lane vehicles that must make room for an approaching responder."""
+        self.emergency_yields.clear()
+        if not self.v2v_enabled:
+            return []
+        emergency = [
+            v for v in self.vehicles if v.is_emergency and v.lane != "ramp"
+            and (v.lane == "left" or v.position + self._lane_change_distance(v) <= ROAD_END)
+        ]
+        for v in emergency:
+            receivers = []
+            for other in lanes["left"]:
+                if other.is_emergency or other.target_lane or not 0 < other.position - v.position <= RADIO_RANGE:
+                    continue
+                previous = self.emergency_yields.get(other.vehicle_id)
+                if previous is None or previous.position < v.position:
+                    self.emergency_yields[other.vehicle_id] = v
+                receivers.append(other.vehicle_id)
+            if receivers and self.sim_time - v._last_broadcast_time >= EMERGENCY_BEACON_INTERVAL:
+                self.bus.broadcast(VehicleMessage(v.agent_id, self.sim_time, MessageType.PRIORITY, {
+                    "vehicle_id": v.vehicle_id, "receivers": receivers, "lane": "left",
+                }))
+                self.metrics["messages"] += 1
+                v._last_broadcast_time = self.sim_time
+        return emergency
+
+    def _intent(self, v, lanes, vehicles, ramp_head, emergency_corridor):
         if v.lane == "ramp":
             if ramp_head is v and v.position >= RAMP_STOP - RAMP_REQUEST_DISTANCE:
                 return "right", "merge", None
-        elif self.sim_time >= v.lane_ready_at and v.position + self._lane_change_distance(v) <= ROAD_END:
+        elif v.position + self._lane_change_distance(v) <= ROAD_END:
+            if v.is_emergency:
+                if v.lane == "right":
+                    return "left", "priority", None
+                return None, None, None
+            if v.vehicle_id in self.emergency_yields:
+                return "right", "yield", None
+            if self.sim_time < v.lane_ready_at:
+                return None, None, None
             if v.lane == "left" and v.passing is not None:
                 leader = vehicles.get(v.passing)
                 if leader is not None and v.position - leader.position >= VEHICLE_LENGTH + BUMPER_GAP + 0.6 * leader.speed:
@@ -245,6 +294,11 @@ class HighwaySimulation:
                 if v.pass_cleared or leader is None:
                     return "right", "return", None
             elif v.lane == "right":
+                # Keep the responder's nearby passing corridor free of new joins.
+                if any(-RADIO_RANGE / 3 <= v.position - ev.position <= RADIO_RANGE
+                       for ev in emergency_corridor):
+                    v.pass_candidate = None
+                    return None, None, None
                 leader = self._pass_leader(v, lanes)
                 candidate = leader.vehicle_id if leader else None
                 if candidate != v.pass_candidate:
@@ -269,17 +323,35 @@ class HighwaySimulation:
             "maneuver": request.kind, "lane": request.target, "action": action, **values,
         })
 
-    def _request_maneuvers(self, lanes):
+    def _emergency_event(self, vehicle, action):
+        self.events.append({
+            "time": round(self.sim_time, 2), "vehicle_id": vehicle.vehicle_id,
+            "maneuver": "emergency", "lane": vehicle.lane, "action": action,
+        })
+
+    def _request_maneuvers(self, lanes, emergency_corridor):
         by_id = {v.vehicle_id: v for v in self.vehicles}
         ramp_head = next((v for v in lanes["ramp"] if not v.target_lane), None)
+        # Give priority to the head of a nearby emergency ramp queue. Vehicles
+        # already ahead must merge first because the ramp has one lane.
+        ramp_priority = next((v.vehicle_id for v in lanes["ramp"]
+                              if self.v2v_enabled and ramp_head and v.is_emergency
+                              and 0 <= ramp_head.position - v.position <= RADIO_RANGE), None)
         for vehicle in self.vehicles:
             vid = vehicle.vehicle_id
             if vehicle.target_lane:
                 continue
-            target, kind, pass_target = self._intent(vehicle, lanes, by_id, ramp_head)
+            target, kind, pass_target = self._intent(vehicle, lanes, by_id, ramp_head, emergency_corridor)
+            priority_for = vehicle.vehicle_id if vehicle.is_emergency else None
+            if kind == "merge" and ramp_priority is not None:
+                priority_for = ramp_priority
+            elif kind == "yield":
+                priority_for = self.emergency_yields[vid].vehicle_id
             request = self.requests.get(vid)
             if request is not None:
-                if (target, pass_target) != (request.target, request.pass_target):
+                if (target, kind, pass_target, priority_for) != (
+                    request.target, request.kind, request.pass_target, request.priority_for
+                ):
                     self._event(request, "Maneuver cancelled")
                     del self.requests[vid]
                 elif self.sim_time - request.created_at >= REQUEST_TTL:
@@ -293,7 +365,8 @@ class HighwaySimulation:
 
             if target is None:
                 vehicle.eligible_since = None
-                vehicle.decision = "Passing" if vehicle.passing is not None else "Cruising"
+                vehicle.decision = ("Emergency response" if vehicle.is_emergency else
+                                    "Passing" if vehicle.passing is not None else "Cruising")
                 continue
             if vehicle.eligible_since is None:
                 vehicle.eligible_since = self.sim_time
@@ -302,9 +375,11 @@ class HighwaySimulation:
             if self.sim_time < vehicle.retry_at:
                 continue
 
-            request = Maneuver(vehicle, target, kind, self.sim_time, pass_target=pass_target)
+            request = Maneuver(vehicle, target, kind, self.sim_time,
+                               pass_target=pass_target, priority_for=priority_for)
             self.requests[vid] = request
-            self._event(request, "Requested gap" if self.v2v_enabled else "Checking gap", eta=round(request.eta, 2))
+            self._event(request, "Priority gap requested" if priority_for else
+                        "Requested gap" if self.v2v_enabled else "Checking gap", eta=round(request.eta, 2))
 
     @staticmethod
     def _merge_receiver(request, right_lane):
@@ -326,7 +401,10 @@ class HighwaySimulation:
         room = max(0.0, MERGE_HOLD_POSITION - receiver.position)
         # Keep mainline traffic rolling while a normal gap is likely. A
         # persistent ramp request can ask one follower to hold briefly.
-        should_hold = self.sim_time - request.vehicle.merge_since >= MERGE_HOLD_DELAY
+        should_hold = (
+            request.priority_for is not None
+            or self.sim_time - request.vehicle.merge_since >= MERGE_HOLD_DELAY
+        )
         approach_speed = math.sqrt(2 * APPROACH_DECELERATION * room)
         target_speed = approach_speed if should_hold else max(8.0, approach_speed)
         if target_speed >= receiver.desired_speed:
@@ -337,9 +415,11 @@ class HighwaySimulation:
         return {receiver.vehicle_id: (target_speed, MERGE_HOLD_POSITION if should_hold else math.inf)}
 
     def _negotiate(self, lanes):
-        self._request_maneuvers(lanes)
+        emergency_corridor = self._emergency_corridor(lanes)
+        self._request_maneuvers(lanes, emergency_corridor)
         pending = sorted((r for r in self.requests.values() if not r.vehicle.target_lane), key=lambda r: (
-            r.granted_at is None, r.kind != "merge", r.vehicle.eligible_since, r.vehicle.vehicle_id,
+            r.priority_for is None, r.granted_at is None, r.kind != "merge",
+            r.vehicle.eligible_since, r.vehicle.vehicle_id,
         ))
         merge = next((r for r in pending if r.kind == "merge" and r.vehicle.position >= RAMP_STOP - 30), None)
         receiver = None
@@ -353,7 +433,8 @@ class HighwaySimulation:
                 r.peers = tuple(other.vehicle_id for other in receivers
                                 if other and abs(other.position - v.position) <= RADIO_RANGE)
                 if r.peers:
-                    self._message(v, MessageType.INTENT, r, receivers=r.peers, eta=round(r.eta, 2))
+                    self._message(v, MessageType.INTENT, r, receivers=r.peers,
+                                  eta=round(r.eta, 2), priority_vehicle_id=r.priority_for)
         speed_targets = self._gap_offer(merge, receiver)
 
         claimed = set()
@@ -411,7 +492,10 @@ class HighwaySimulation:
         else:
             v.change_start = v.position
             v.change_end = v.position + self._lane_change_distance(v)
-        v.decision = {"merge": "Merging", "pass": "Moving left to pass", "return": "Returning right"}[r.kind]
+        v.decision = {
+            "merge": "Merging", "pass": "Moving left to pass", "return": "Returning right",
+            "priority": "Entering priority lane", "yield": f"Clearing lane for V{r.priority_for}",
+        }[r.kind]
         lanes[r.target].append(v)
         lanes[r.target].sort(key=lambda car: (-car.position, car.vehicle_id))
         if r.peers:
@@ -480,6 +564,15 @@ class HighwaySimulation:
                 v.pass_cleared = False
                 v.pass_candidate = None
                 v.lane_ready_at = self.sim_time + PASS_COOLDOWN
+            elif r.kind == "yield":
+                self.metrics["emergency_yields"] += 1
+                v.passing = None
+                v.pass_candidate = None
+                v.pass_cleared = False
+                v.lane_ready_at = self.sim_time + PASS_COOLDOWN
+                v.decision = f"Yielded to V{r.priority_for}"
+            elif r.kind == "priority":
+                v.decision = "Emergency response"
             else:
                 v.lane_ready_at = self.sim_time + 1.0
                 v.decision = "Passing"
@@ -492,13 +585,24 @@ class HighwaySimulation:
                 remaining.append(v)
                 continue
             self.metrics["exited"] += 1
+            if v.is_emergency:
+                response_time = self.sim_time - v.spawned_at
+                self.metrics["emergency_completed"] += 1
+                self.metrics["emergency_response_sum"] += response_time
+                self.last_emergency_response = response_time
+                self._emergency_event(v, f"Emergency exit in {response_time:.1f}s")
             self.requests.pop(v.vehicle_id, None)
         self.vehicles = remaining
 
     def get_metrics(self):
         m = self.metrics
+        completed = m["emergency_completed"]
         return {
-            **{name: val for name, val in m.items() if name != "merge_delay_sum"},
+            **{name: val for name, val in m.items() if not name.endswith("_sum")},
+            "emergency_active": m["emergency_dispatched"] - completed,
+            "avg_emergency_response": round(m["emergency_response_sum"] / completed, 2) if completed else None,
+            "last_emergency_response": (round(self.last_emergency_response, 2)
+                                        if self.last_emergency_response is not None else None),
             "merge_success_pct": round(100 * m["merges"] / m["ramp_arrivals"], 1) if m["ramp_arrivals"] else None,
             "avg_merge_delay": round(m["merge_delay_sum"] / m["merges"], 2) if m["merges"] else None,
             "throughput_per_min": round(60 * m["exited"] / self.sim_time, 2) if self.sim_time else 0.0,
@@ -521,6 +625,9 @@ class HighwaySimulation:
         links.extend({"from": rear.vehicle_id, "to": r.vehicle.vehicle_id, "kind": "yield"}
                      for rear, _, r in self.gap_offers.values()
                      if rear.vehicle_id in active and r.vehicle.vehicle_id in active)
+        links.extend({"from": ev.vehicle_id, "to": other_id, "kind": "priority"}
+                     for other_id, ev in self.emergency_yields.items()
+                     if other_id in active and ev.vehicle_id in active)
         return {
             "scenario": "highway",
             "sim_time": round(self.sim_time, 2),
@@ -533,13 +640,14 @@ class HighwaySimulation:
             "links": links,
             "requests": [
                 {"id": v.vehicle_id, "kind": r.kind, "target": r.target, "eta": round(r.eta, 1),
+                 "priority_for": r.priority_for,
                  "state": "changing" if v.target_lane else "granted" if r.granted_at is not None else "requested"}
                 for r in self.requests.values() for v in (r.vehicle,)
             ],
             "vehicles": [
                 {"id": v.vehicle_id, "lane": v.lane, "target": v.target_lane,
                  "position": round(v.position, 3), "lateral": round(lateral, 4), "slope": round(slope, 4),
-                 "speed": round(v.speed, 1), "decision": v.decision,
+                 "speed": round(v.speed, 1), "decision": v.decision, "vehicle_type": v.vehicle_type,
                  "origin": "ramp" if v.merge_since is not None or v.lane == "ramp" else "mainline"}
                 for v in self.vehicles for lateral, slope in (v.pose(),)
             ],

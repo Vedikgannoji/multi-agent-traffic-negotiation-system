@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import './HighwayDashboard.css';
 
 const laneName = { right: 'Right lane', left: 'Left lane', ramp: 'Ramp' };
+const vehicleNames = { standard: 'Standard', ambulance: 'Ambulance', fire_truck: 'Fire truck', police: 'Police' };
+const requestNames = { priority: 'Priority entry', yield: 'Clearing lane' };
 const fmt = (value, suffix = '') => value == null ? '—' : `${value}${suffix}`;
 
 function useMovingVehicles(vehicles, paused) {
@@ -43,6 +45,7 @@ const linkStyles = {
   intent: { color: '#fbbf24', label: 'Intent' },
   grant: { color: '#6ee7b7', label: 'Grant' },
   yield: { color: '#c4b5fd', label: 'Yield' },
+  priority: { color: '#fda4af', label: 'Emergency priority' },
 };
 
 function RoadMap({ geometry, vehicles, requests, links, paused }) {
@@ -62,8 +65,8 @@ function RoadMap({ geometry, vehicles, requests, links, paused }) {
   const pointString = points => points.map(([position, lateral]) => `${x(position)},${y(lateral)}`).join(' ');
   const curve = pointString(rampPath.filter(([position]) => position >= waitLine));
   const requesting = new Set(requests.map(request => request.id));
-  const priorityLinks = [...links].sort((a, b) =>
-    Number(a.kind === 'intent') - Number(b.kind === 'intent'));
+  const linkOrder = { priority: 0, yield: 1, grant: 2, intent: 3 };
+  const priorityLinks = [...links].sort((a, b) => linkOrder[a.kind] - linkOrder[b.kind]);
   const drawnPairs = new Set();
 
   return (
@@ -116,19 +119,22 @@ function RoadMap({ geometry, vehicles, requests, links, paused }) {
       })}
       {frame.map(vehicle => {
         const point = positions.get(vehicle.id);
-        const color = vehicle.target ? '#34d399' : vehicle.origin === 'ramp' ? '#fbbf24' : '#60a5fa';
+        const emergency = vehicle.vehicle_type && vehicle.vehicle_type !== 'standard';
+        const color = emergency ? '#fb7185'
+          : vehicle.target ? '#34d399' : vehicle.origin === 'ramp' ? '#fbbf24' : '#60a5fa';
         const heading = Math.atan(vehicle.slope * scale) * 180 / Math.PI;
         const width = vehicleLength * 1.85;
         return (
           <g key={vehicle.id} transform={`translate(${point.x} ${point.y}) rotate(${heading})`}>
-            <title>{`V${vehicle.id} · ${laneName[vehicle.lane]} · ${vehicle.speed} m/s · ${vehicle.decision}`}</title>
-            {requesting.has(vehicle.id) &&
+            <title>{`V${vehicle.id} · ${vehicleNames[vehicle.vehicle_type] ?? vehicleNames.standard} · ${laneName[vehicle.lane]} · ${vehicle.speed} m/s · ${vehicle.decision}`}</title>
+            {(emergency || requesting.has(vehicle.id)) &&
               <rect x={-width / 2 - 2} y="-4.4" width={width + 4} height="8.8"
                 rx="2.5" fill="none" stroke={color} strokeWidth="1.15" />}
             <rect x={-width / 2} y="-2.8" width={width} height="5.6"
               rx="1.2" fill={color} stroke="#f8fafc" strokeWidth=".45" />
             <rect x="1.05" y="-2.05" width="1.55" height="4.1" rx=".4" fill="#1e293b" opacity=".8" />
             <path d="M 3.55 -1.65 v .75 M 3.55 .9 v .75" stroke="#f8fafc" strokeWidth=".65" />
+            {emergency && <path d="M -2.9 0 h 2.6 m -1.3 -1.3 v 2.6" stroke="#fff" strokeWidth=".8" />}
           </g>
         );
       })}
@@ -154,6 +160,7 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
   const [compareError, setCompareError] = useState('');
   const [comparing, setComparing] = useState(false);
   const [spawnLane, setSpawnLane] = useState('ramp');
+  const [vehicleType, setVehicleType] = useState('standard');
 
   function config() {
     return { ...settings, seed: Number(settings.seed) };
@@ -191,6 +198,7 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
           <span><i className="legend-ramp" /> Ramp vehicle / request</span>
           <span><i className="legend-grant" /> Granted gap / lane change</span>
           <span><i className="legend-yield" /> Cooperative yield</span>
+          <span><i className="legend-emergency" /> Emergency vehicle / priority</span>
         </div>
       </section>
 
@@ -228,16 +236,23 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
           </label>
           <button className="highway-primary" type="submit">Start new run</button>
         </form>
-        <form className="highway-inline" onSubmit={event => {
+        <form className="highway-form" onSubmit={event => {
           event.preventDefault();
-          onAction('/highway/spawn', 'POST', { lane: spawnLane });
+          onAction('/highway/spawn', 'POST', { lane: spawnLane, vehicle_type: vehicleType });
         }}>
-          <label>Entry lane
-            <select value={spawnLane} onChange={event => setSpawnLane(event.target.value)}>
-              {Object.entries(laneName).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          <button type="submit">Spawn vehicle</button>
+          <div className="highway-inline">
+            <label>Entry lane
+              <select value={spawnLane} onChange={event => setSpawnLane(event.target.value)}>
+                {Object.entries(laneName).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            <label>Vehicle type
+              <select value={vehicleType} onChange={event => setVehicleType(event.target.value)}>
+                {Object.entries(vehicleNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+          </div>
+          <button type="submit">{vehicleType === 'standard' ? 'Spawn vehicle' : `Dispatch ${vehicleNames[vehicleType].toLowerCase()}`}</button>
         </form>
         {error && <p className="highway-error" role="alert">{error}</p>}
       </aside>
@@ -247,6 +262,15 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
           <div key={key}><span>{label}</span><strong>{fmt(metrics[key], suffix)}</strong></div>
         ))}
       </section>
+
+      {metrics.emergency_dispatched > 0 && (
+        <section className="highway-card highway-metrics highway-emergency-metrics" aria-label="Highway emergency response">
+          <div><span>Emergency vehicles active</span><strong>{metrics.emergency_active}</strong></div>
+          <div><span>Completed / dispatched</span><strong>{metrics.emergency_completed} / {metrics.emergency_dispatched}</strong></div>
+          <div><span>Average dispatch to exit</span><strong>{fmt(metrics.avg_emergency_response, ' s')}</strong></div>
+          <div><span>Completed cooperative yields</span><strong>{metrics.emergency_yields}</strong></div>
+        </section>
+      )}
 
       <section className="highway-card highway-results" aria-label="V2V comparison">
         <div className="highway-card-header">
@@ -281,7 +305,8 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
         </div>
         {requests.length > 0 && (
           <ul className="highway-requests">
-            {requests.map(r => <li key={r.id}><strong>V{r.id}</strong> {r.kind} to {laneName[r.target]} · {r.state}
+            {requests.map(r => <li key={r.id}><strong>V{r.id}</strong> {requestNames[r.kind] ?? r.kind} to {laneName[r.target]} · {r.state}
+              {r.priority_for != null ? ` · emergency V${r.priority_for}` : ''}
               {r.kind === 'merge' && r.state === 'requested' ? ` · ETA ${r.eta}s` : ''}
             </li>)}
           </ul>

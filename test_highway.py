@@ -9,7 +9,8 @@ from simulation.highway import (
 
 
 def place(sim, lane, position, speed):
-    vehicle = HighwayVehicle(len(sim.vehicles) + 1, lane, position, speed, 0)
+    vehicle = HighwayVehicle(sim._next_id, lane, position, speed, 0)
+    sim._next_id += 1
     sim.vehicles.append(vehicle)
     return vehicle
 
@@ -175,3 +176,117 @@ def test_collision_detector_counts_an_overlap_once():
     sim.step(arrivals=False)
     sim.step(arrivals=False)
     assert sim.get_metrics()["collisions"] == 1
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_emergency_corridor_waits_for_right_lane_clearance(enabled):
+    sim = HighwaySimulation(v2v_enabled=enabled)
+    ambulance = sim.spawn("left", 29, "ambulance")
+    ambulance.position = 200
+    before = place(sim, "left", 233, 18)
+    blocked = place(sim, "right", 235, 18)
+    sim.step(arrivals=False)
+    assert before.target_lane is None
+    assert sim.get_metrics()["emergency_active"] == 1
+
+    if enabled:
+        assert sim.requests[before.vehicle_id].kind == "yield"
+        assert sim.requests[before.vehicle_id].granted_at is None
+        assert {"from": ambulance.vehicle_id, "to": before.vehicle_id, "kind": "priority"} in sim.get_state()["links"]
+    else:
+        assert before.vehicle_id not in sim.requests
+        assert sim.get_state()["links"] == []
+
+    sim.vehicles.remove(blocked)
+    for _ in range(200):
+        sim.step(arrivals=False)
+        assert sim.get_metrics()["collisions"] == 0
+    assert (before.lane == "right") == enabled
+    assert sim.get_metrics()["emergency_yields"] == int(enabled)
+
+
+def test_emergency_ramp_queue_preserves_order_and_existing_commitment():
+    sim = HighwaySimulation()
+    fire_truck = sim.spawn("ramp", 29, "fire_truck")
+    fire_truck.position = RAMP_STOP - 35
+    head = place(sim, "ramp", RAMP_STOP, 0)
+    head.desired_speed = 21
+    sim.step(arrivals=False)
+    assert sim.requests[head.vehicle_id].priority_for == fire_truck.vehicle_id
+    assert fire_truck.vehicle_id not in sim.requests
+    sim.step(arrivals=False)
+    assert head.occupied_lanes == ("ramp", "right")
+
+    head_request = sim.requests[head.vehicle_id]
+    for _ in range(500):
+        sim.step(arrivals=False)
+        assert sim.get_metrics()["collisions"] == 0
+        if fire_truck.lane != "ramp":
+            break
+        if head.target_lane:
+            assert sim.requests[head.vehicle_id] is head_request
+    assert head.lane != "ramp"
+    assert fire_truck.lane == "right"
+    assert sim.get_metrics()["merges"] == 2
+
+
+def test_emergency_lane_change_preserves_a_committed_normal_lane_change():
+    sim = HighwaySimulation()
+    overtaker = place(sim, "right", 100, 24)
+    place(sim, "right", 125, 12)
+    for _ in range(100):
+        sim.step(arrivals=False)
+        if overtaker.target_lane == "left":
+            break
+    assert overtaker.target_lane == "left"
+    request = sim.requests[overtaker.vehicle_id]
+
+    police = sim.spawn("right", 30, "police")
+    police.position = overtaker.position - 45
+    for _ in range(220):
+        sim.step(arrivals=False)
+        assert sim.get_metrics()["collisions"] == 0
+        if not overtaker.target_lane:
+            break
+        assert sim.requests[overtaker.vehicle_id] is request
+        assert overtaker.occupied_lanes == ("right", "left")
+    assert overtaker.lane == "left"
+    assert request.kind == "pass"
+
+
+@pytest.mark.parametrize("seed", [17, 42])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_seeded_emergency_vehicles_complete_in_dense_traffic(seed, enabled):
+    sim = HighwaySimulation(seed, "dense", enabled)
+    schedule = [(11, "left", "ambulance"), (30, "right", "police"), (49, "ramp", "fire_truck")]
+    for _ in range(4800):
+        if schedule and sim.sim_time >= schedule[0][0]:
+            _, lane, vehicle_type = schedule[0]
+            if sim.spawn(lane, 29, vehicle_type):
+                schedule.pop(0)
+        sim.step()
+    if not enabled:
+        # With cooperation disabled, a dense ramp queue has to wait for
+        # naturally available gaps as the existing demand clears.
+        for _ in range(4800):
+            if sim.get_metrics()["emergency_active"] == 0:
+                break
+            sim.step(arrivals=False)
+    metrics = sim.get_metrics()
+    assert metrics["emergency_dispatched"] == metrics["emergency_completed"] == 3
+    assert metrics["emergency_active"] == 0
+    assert metrics["avg_emergency_response"] > 0
+    assert (metrics["emergency_yields"] > 0) == enabled
+    assert metrics["collisions"] == 0
+
+def test_highway_spawn_matches_a_slow_queue_before_entry():
+    sim = HighwaySimulation()
+    stopped = place(sim, "right", 20, 0)
+    fire_truck = sim.spawn("right", 29, "fire_truck")
+
+    assert fire_truck.desired_speed == 29
+    assert 0 < fire_truck.speed < 10
+    assert stopped.position - fire_truck.position >= 20
+    for _ in range(30):
+        sim.step(arrivals=False)
+    assert sim.get_metrics()["collisions"] == 0

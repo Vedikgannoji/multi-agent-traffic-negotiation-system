@@ -102,6 +102,7 @@
 .legend-ramp { background: #fbbf24; }
 .legend-grant { background: #34d399; }
 .legend-yield { background: #a78bfa; }
+.legend-emergency { background: #e11d48; }
 
 .highway-controls,
 .highway-form {
@@ -138,6 +139,7 @@
 .highway-metrics div { display: grid; gap: .3rem; }
 .highway-metrics span { font-size: .77rem; color: #475569; }
 .highway-metrics strong { font-size: 1.2rem; color: #0f172a; font-variant-numeric: tabular-nums; }
+.highway-emergency-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .highway-results { align-self: start; }
 .highway-table { width: 100%; border-collapse: collapse; margin-top: .75rem; text-align: left; }
 .highway-table caption { text-align: left; margin-bottom: .4rem; color: #475569; }
@@ -152,6 +154,7 @@
 @media (max-width: 810px) {
   .highway-workspace { grid-template-columns: minmax(0, 1fr); }
   .highway-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .highway-emergency-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app-header:has(.scenario-picker) { height: auto; flex-wrap: wrap; padding: .65rem; gap: .4rem; }
   .app-header:has(.scenario-picker) .app-meta-group { flex-wrap: wrap; gap: .55rem; }
 }
