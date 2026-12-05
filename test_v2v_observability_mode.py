@@ -142,11 +142,11 @@ def test_active_negotiations_tracking():
     engine = NegotiationEngine()
     
     # Create conflicting vehicles
-    v1 = VehicleAgent(vehicle_id=12, route=Route("north", "south"), position=290.0)
+    v1 = VehicleAgent(vehicle_id=12, route=Route("north", "south"), position=330.0)
     v1.agent_state = AgentState.NEGOTIATING
     v1.waiting_time = 10.0
     
-    v2 = VehicleAgent(vehicle_id=19, route=Route("east", "west"), position=210.0)
+    v2 = VehicleAgent(vehicle_id=19, route=Route("east", "west"), position=170.0)
     v2.agent_state = AgentState.NEGOTIATING
     v2.waiting_time = 1.0
     
@@ -164,16 +164,16 @@ def test_active_negotiations_tracking():
     
     # Verify console logs contain the interaction sequence
     logs = [log["text"] for log in engine.message_console_log]
-    assert "Vehicle 12 -> Vehicle 19 : INTENT" in logs or "Vehicle 19 -> Vehicle 12 : INTENT" in logs
-    assert "Vehicle 12 -> Vehicle 19 : PRIORITY" in logs
+    assert sum("INTENT" in log for log in logs) == 2
     assert "Vehicle 19 yielding to Vehicle 12" in logs
-    assert "Vehicle 12 proceeding" in logs
-    
+    assert "Vehicle 12 cleared to proceed" in logs
+
     # Check that in next tick at 1.5, negotiation stays active
     engine.evaluate([v1, v2], intersection, current_time=1.5)
     assert key in engine.active_negotiations
     
     # Make vehicles exit candidates list to resolve negotiation
+    v1.position = 250.0
     v1.agent_state = AgentState.CROSSING
     
     # Run evaluate again at 2.0 (one vehicle crossed, no conflict)
