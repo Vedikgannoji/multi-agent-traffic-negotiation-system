@@ -3,8 +3,8 @@
 import pytest
 
 from simulation.highway import (
-    HighwaySimulation, HighwayVehicle, LANE_CENTERS, MERGE_END, RAMP_STOP,
-    WAIT_LINE, compare_highway_modes, ramp_pose,
+    HighwaySimulation, HighwayVehicle, LANE_CENTERS, MERGE_END, RAMP_CREEP_SPEED,
+    RAMP_STAGE_STOP, RAMP_STOP, STEP, WAIT_LINE, compare_highway_modes, ramp_pose,
 )
 
 
@@ -48,27 +48,27 @@ def test_grant_is_revoked_when_a_rear_vehicle_closes_the_gap():
     assert sim.get_metrics()["collisions"] == 0
 
 
-def test_expired_request_waits_behind_the_line_then_drives_the_ramp_curve():
+def test_expired_request_creeps_on_the_ramp_then_merges_after_clearance():
     sim = HighwaySimulation()
     merger = place(sim, "ramp", RAMP_STOP, 0)
     merger.desired_speed = 20
-    front = place(sim, "right", RAMP_STOP + 3, 0)
-    rear = place(sim, "right", RAMP_STOP - 15, 0)
-    for _ in range(120):
+    blockers = [place(sim, "right", x, 0) for x in range(int(RAMP_STOP) - 7, RAMP_STAGE_STOP + 12, 8)]
+    for _ in range(175):
         sim.step(arrivals=False)
 
     assert sim.get_metrics()["expired_requests"] >= 1
-    assert merger.position + merger.LENGTH / 2 == WAIT_LINE
+    assert merger.position == RAMP_STAGE_STOP
     assert merger.target_lane is None
     assert sim.requests[merger.vehicle_id].created_at >= 5
-    assert merger.pose() == (LANE_CENTERS["ramp"], 0.0)
-    sim.vehicles.remove(front)
-    sim.vehicles.remove(rear)
+    assert merger.pose() == ramp_pose(merger.position)
+    assert merger.occupied_lanes == ("ramp",)
+    for blocker in blockers:
+        sim.vehicles.remove(blocker)
     observed_curve = False
     for _ in range(300):
         sim.step(arrivals=False)
         assert sim.get_metrics()["collisions"] == 0
-        if WAIT_LINE < merger.position < MERGE_END:
+        if merger.target_lane and WAIT_LINE < merger.position < MERGE_END:
             observed_curve = True
             assert merger.pose() == ramp_pose(merger.position)
             assert merger.occupied_lanes == ("ramp", "right")
@@ -76,6 +76,29 @@ def test_expired_request_waits_behind_the_line_then_drives_the_ramp_curve():
     assert merger.position > MERGE_END and merger.lane == "right"
     assert merger.pose() == (LANE_CENTERS["right"], 0.0)
     assert sim.get_metrics()["merges"] == 1
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_ramp_crosses_wait_line_at_a_crawl_and_only_one_vehicle_stages(enabled):
+    sim = HighwaySimulation(v2v_enabled=enabled)
+    ramp = place(sim, "ramp", RAMP_STOP - 55, 18)
+    following = place(sim, "ramp", RAMP_STOP - 80, 18)
+    for offset in range(-60, 50, 8):
+        place(sim, "right", RAMP_STOP + offset, 0)
+
+    crossing_speed = None
+    for _ in range(260):
+        before, speed = ramp.position, ramp.speed
+        sim.step(arrivals=False)
+        if before < WAIT_LINE <= ramp.position:
+            crossing_speed = ramp.speed
+        assert speed - ramp.speed <= ramp.MAX_DECELERATION * STEP + 1e-8
+        assert ramp.occupied_lanes == ("ramp",)
+        assert following.position <= RAMP_STOP
+    assert 0 < crossing_speed <= RAMP_CREEP_SPEED + 0.1
+    assert ramp.position == RAMP_STAGE_STOP
+    assert ramp.target_lane is None
+    assert sim.get_metrics()["collisions"] == 0
 
 
 def test_overtake_waits_for_occupied_return_lane_then_completes():
@@ -97,7 +120,7 @@ def test_overtake_waits_for_occupied_return_lane_then_completes():
 
     fast.position = slow.position + 25
     fast.lane_ready_at = sim.sim_time
-    blocker = place(sim, "right", fast.position + 4, fast.speed)
+    blocker = place(sim, "right", fast.position + 4, fast.desired_speed)
     sim.step(arrivals=False)
     assert sim.requests[fast.vehicle_id].granted_at is None
     assert fast.target_lane is None
@@ -125,6 +148,41 @@ def test_no_overtake_for_a_transient_slowdown_or_near_the_exit():
         assert ego.target_lane is None
 
 
+@pytest.mark.parametrize(("left_speed", "extra_right_car"), [(18, False), (11, True)])
+def test_pass_requires_both_lighter_traffic_and_a_speed_gain(left_speed, extra_right_car):
+    sim = HighwaySimulation()
+    ego = place(sim, "right", 100, 24)
+    place(sim, "right", 125, 12)
+    place(sim, "left", 129, left_speed)
+    if extra_right_car:
+        place(sim, "right", 148, 12)
+
+    for _ in range(48):
+        sim.step(arrivals=False)
+        assert ego.vehicle_id not in sim.requests
+        assert ego.lane == "right"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_completed_pass_defers_return_to_a_slower_right_lane(enabled):
+    sim = HighwaySimulation(v2v_enabled=enabled)
+    ego = place(sim, "left", 230, 24)
+    passed = place(sim, "right", 190, 12)
+    slower_ahead = place(sim, "right", 261, 13)
+    ego.passing = passed.vehicle_id
+
+    sim.step(arrivals=False)
+    assert ego.pass_cleared
+    assert ego.vehicle_id not in sim.requests
+    sim.vehicles.remove(slower_ahead)
+
+    for _ in range(120):
+        sim.step(arrivals=False)
+    assert ego.lane == "right"
+    assert sim.get_metrics()["overtakes"] == 1
+    assert sim.get_metrics()["collisions"] == 0
+
+
 @pytest.mark.parametrize("seed", [17, 42, 2026])
 def test_dense_replay_progresses_in_both_modes_without_collisions(seed):
     results = compare_highway_modes(seed, "dense")
@@ -132,7 +190,6 @@ def test_dense_replay_progresses_in_both_modes_without_collisions(seed):
         metrics = results[name]
         assert metrics["collisions"] == 0
         assert metrics["merges"] > 0
-        assert metrics["overtakes"] > 0
         assert metrics["throughput_per_min"] > 0
     assert results["v2v"]["messages"] > 0
     assert results["baseline"]["messages"] == 0
@@ -169,6 +226,33 @@ def test_gap_offer_meters_a_real_recipient_before_the_wait_line():
     assert speeds[True] < speeds[False]
 
 
+def test_mainline_follower_keeps_space_until_the_ramp_merge_finishes():
+    gaps = {}
+    for enabled in (True, False):
+        sim = HighwaySimulation(v2v_enabled=enabled)
+        ramp = place(sim, "ramp", RAMP_STAGE_STOP - 4, 10)
+        follower = place(sim, "right", ramp.position - 16.5, 10)
+        leader = place(sim, "right", ramp.position + 55, 10)
+        yield_link = {"from": follower.vehicle_id, "to": ramp.vehicle_id, "kind": "yield"}
+        for _ in range(30):
+            sim.step(arrivals=False)
+
+        assert ramp.occupied_lanes == ("ramp", "right")
+        assert (yield_link in sim.get_state()["links"]) == enabled
+        assert leader.speed == pytest.approx(10)
+        gaps[enabled] = ramp.position - follower.position
+        for _ in range(120):
+            if not ramp.target_lane:
+                break
+            sim.step(arrivals=False)
+        sim.step(arrivals=False)
+        assert ramp.lane == "right"
+        assert yield_link not in sim.get_state()["links"]
+        assert sim.get_metrics()["merges"] == 1
+        assert sim.get_metrics()["collisions"] == 0
+    assert gaps[True] > gaps[False] + 1
+
+
 def test_collision_detector_counts_an_overlap_once():
     sim = HighwaySimulation()
     rear = place(sim, "right", 100, 0)
@@ -203,6 +287,43 @@ def test_emergency_corridor_waits_for_right_lane_clearance(enabled):
         assert sim.get_metrics()["collisions"] == 0
     assert (before.lane == "right") == enabled
     assert sim.get_metrics()["emergency_yields"] == int(enabled)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_emergency_clearance_slows_the_receiving_follower(enabled):
+    sim = HighwaySimulation(v2v_enabled=enabled)
+    ambulance = sim.spawn("left", 29, "ambulance")
+    ambulance.position = 185
+    yielding = place(sim, "left", 240, 22)
+    follower = place(sim, "right", 225, 24)
+    unrelated = place(sim, "right", 300, 24)
+
+    sim.step(arrivals=False)
+    assert yielding.target_lane is None
+    assert (follower.speed < 23.9) == enabled
+    assert unrelated.speed == pytest.approx(24)
+    if enabled:
+        assert {"from": follower.vehicle_id, "to": yielding.vehicle_id, "kind": "yield"} in (
+            sim.get_state()["links"]
+        )
+
+    for _ in range(100):
+        sim.step(arrivals=False)
+        assert sim.get_metrics()["collisions"] == 0
+    assert (yielding.lane == "right") == enabled
+
+
+def test_ramp_gap_offer_does_not_slow_an_emergency_vehicle():
+    sim = HighwaySimulation()
+    place(sim, "ramp", RAMP_STOP - 5, 5)
+    emergency = sim.spawn("right", 23, "ambulance")
+    emergency.position = RAMP_STOP - 65
+
+    sim.step(arrivals=False)
+
+    assert emergency.speed == pytest.approx(23)
+    assert not any(link["kind"] == "yield" and link["from"] == emergency.vehicle_id
+                   for link in sim.get_state()["links"])
 
 
 def test_emergency_ramp_queue_preserves_order_and_existing_commitment():

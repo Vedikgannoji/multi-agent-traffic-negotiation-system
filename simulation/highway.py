@@ -20,13 +20,21 @@ LANE_CHANGE_TIME = 2.6
 VEHICLE_LENGTH = 5.0
 RAMP_STOP = WAIT_LINE - VEHICLE_LENGTH / 2
 RAMP_REQUEST_DISTANCE = 65.0
+RAMP_CREEP_SPEED = 8.0
+RAMP_APPROACH_DECELERATION = 1.6
+MERGE_OFFER_DISTANCE = 40.0
 RADIO_RANGE = 110.0
 EMERGENCY_BEACON_INTERVAL = 0.5
 MERGE_HOLD_POSITION = RAMP_STOP - 16.0
-MERGE_HOLD_DELAY = 7.0
+MERGE_HOLD_DELAY = 3.0
+MERGE_REAR_HEADWAY = 0.75
+MERGE_FOLLOW_HEADWAY = 1.05
+MERGE_FOLLOW_BUFFER = 3.0
 APPROACH_DECELERATION = 2.5
 PASS_CONFIRM_TIME = 1.2
 PASS_COOLDOWN = 4.0
+PASS_LOOKAHEAD = 110.0
+PASS_MIN_SPEED_GAIN = 3.5
 LANE_CENTERS = {"left": 0.0, "right": 3.7, "ramp": 15.5}
 BUMPER_GAP = 2.0
 REQUEST_TTL = 5.0
@@ -52,6 +60,11 @@ def ramp_pose(position):
 # The road drawing and vehicles both sample the same ramp centerline.
 RAMP_PATH = [(position, round(ramp_pose(position)[0], 4))
              for position in range(int(RAMP_START), int(MERGE_END) + 1, 2)]
+# Leave two lane widths between the ramp vehicle's nose and the right-lane
+# centerline while it still lacks clearance to enter mainline traffic.
+RAMP_STAGE_STOP = max(position for position in range(int(WAIT_LINE), int(MERGE_END))
+                      if ramp_pose(position + VEHICLE_LENGTH / 2)[0]
+                      >= LANE_CENTERS["right"] + 2 * (LANE_CENTERS["right"] - LANE_CENTERS["left"]))
 
 
 @dataclass
@@ -214,18 +227,32 @@ class HighwaySimulation:
         return front, rear
 
     @staticmethod
-    def _gap_is_safe(vehicle, front, rear):
+    def _gap_is_safe(vehicle, front, rear, *, rear_headway=0.6):
         # Keep a time headway plus room to absorb the relative speed at a
         # comfortable deceleration. The two-lane follower guard stays active
         # throughout the entire maneuver.
-        for follower, leader in ((vehicle, front), (rear, vehicle)):
+        for follower, leader, headway in ((vehicle, front, 0.6), (rear, vehicle, rear_headway)):
             if follower is None or leader is None:
                 continue
             gap = leader.position - follower.position - VEHICLE_LENGTH
             closing = max(0.0, follower.speed - leader.speed)
-            if gap < BUMPER_GAP + 0.6 * follower.speed + closing ** 2 / 6:
+            if gap < BUMPER_GAP + headway * follower.speed + closing ** 2 / 6:
                 return False
         return True
+
+    @staticmethod
+    def _lane_outlook(vehicle, lane):
+        """Estimate the traffic and sustainable speed ahead of the vehicle."""
+        count = 0
+        attainable = vehicle.desired_speed
+        for other in lane:
+            distance = other.position - vehicle.position
+            if other is vehicle or not 0 <= distance <= PASS_LOOKAHEAD:
+                continue
+            count += 1
+            free_space = max(0.0, distance - VEHICLE_LENGTH - 1.8 * vehicle.speed)
+            attainable = min(attainable, other.speed + free_space / 5)
+        return count, attainable
 
     def _pass_leader(self, vehicle, lanes):
         leader, _ = self._neighbors(vehicle, lanes["right"])
@@ -234,13 +261,10 @@ class HighwaySimulation:
         space = leader.position - vehicle.position
         if space > max(24.0, 1.55 * vehicle.speed):
             return None
-        left_leader, _ = self._neighbors(vehicle, lanes["left"])
-        attainable = vehicle.desired_speed
-        if left_leader is not None:
-            left_space = left_leader.position - vehicle.position - VEHICLE_LENGTH
-            attainable = min(attainable, left_leader.speed + max(0, left_space - 1.8 * vehicle.speed) / 5)
-        benefit = attainable - max(leader.speed, leader.desired_speed)
-        if benefit < 3.5:
+        right_count, right_speed = self._lane_outlook(vehicle, lanes["right"])
+        left_count, attainable = self._lane_outlook(vehicle, lanes["left"])
+        benefit = attainable - max(right_speed, leader.speed, leader.desired_speed)
+        if left_count >= right_count or benefit < PASS_MIN_SPEED_GAIN:
             return None
         passing_time = (space + VEHICLE_LENGTH + 0.6 * leader.speed) / benefit
         runway = attainable * (passing_time + 2 * LANE_CHANGE_TIME + 1)
@@ -292,7 +316,10 @@ class HighwaySimulation:
                 if leader is not None and v.position - leader.position >= VEHICLE_LENGTH + BUMPER_GAP + 0.6 * leader.speed:
                     v.pass_cleared = True
                 if v.pass_cleared or leader is None:
-                    return "right", "return", None
+                    _, right_speed = self._lane_outlook(v, lanes["right"])
+                    _, left_speed = self._lane_outlook(v, lanes["left"])
+                    if right_speed >= left_speed - PASS_MIN_SPEED_GAIN / 2:
+                        return "right", "return", None
             elif v.lane == "right":
                 # Keep the responder's nearby passing corridor free of new joins.
                 if any(-RADIO_RANGE / 3 <= v.position - ev.position <= RADIO_RANGE
@@ -358,7 +385,7 @@ class HighwaySimulation:
                     self.metrics["expired_requests"] += 1
                     self._event(request, "Request expired")
                     del self.requests[vid]
-                    vehicle.retry_at = self.sim_time + 0.35
+                    vehicle.retry_at = self.sim_time + (0.0 if priority_for else 0.35)
                     vehicle.decision = "Waiting to retry"
                 else:
                     continue
@@ -386,12 +413,11 @@ class HighwaySimulation:
         # Let traffic that is too close to slow comfortably clear first.
         # The next upstream follower opens the slot at the actual merge entry.
         return next((rear for rear in right_lane
-                     if not rear.target_lane
+                     if not rear.target_lane and not rear.is_emergency
                      and abs(rear.position - request.vehicle.position) <= RADIO_RANGE
                      and rear.speed ** 2 / (2 * rear.MAX_DECELERATION) <= MERGE_HOLD_POSITION - rear.position + 0.15), None)
 
     def _gap_offer(self, request, receiver):
-        self.gap_offers.clear()
         if receiver is None:
             return {}
         intents = self.bus.receive(receiver.agent_id)
@@ -409,10 +435,46 @@ class HighwaySimulation:
         target_speed = approach_speed if should_hold else max(8.0, approach_speed)
         if target_speed >= receiver.desired_speed:
             return {}
-        self.gap_offers[request.target] = (receiver, target_speed, request)
+        self.gap_offers[receiver.vehicle_id] = (receiver, target_speed, request)
         receiver.decision = f"Creating gap for V{request.vehicle.vehicle_id}"
         self._message(receiver, MessageType.YIELD, request, speed=round(target_speed, 2))
         return {receiver.vehicle_id: (target_speed, MERGE_HOLD_POSITION if should_hold else math.inf)}
+
+    def _open_priority_gap(self, request, front, rear, speed_targets):
+        vehicle = request.vehicle
+        if (rear is None or rear.is_emergency or rear.target_lane
+                or rear.vehicle_id in speed_targets or rear.vehicle_id in self.emergency_yields
+                or rear.vehicle_id not in request.peers
+                or not self._gap_is_safe(vehicle, front, None)
+                or self._gap_is_safe(vehicle, None, rear)):
+            return
+        # Ease the receiving follower off the throttle so the slot can grow.
+        # The gap still needs a fresh clearance check before either car moves over.
+        target = max(8.0, vehicle.speed - 4.0)
+        if target >= rear.speed:
+            return
+        speed_targets[rear.vehicle_id] = (target, math.inf)
+        self.gap_offers[rear.vehicle_id] = (rear, target, request)
+        rear.decision = f"Creating priority gap for V{request.priority_for}"
+        self._message(rear, MessageType.YIELD, request, speed=round(target, 2))
+
+    def _protect_active_merges(self, right_lane, speed_targets):
+        for merger, rear in zip(right_lane, right_lane[1:]):
+            if (merger.lane != "ramp" or rear.target_lane or rear.is_emergency
+                    or merger.position - rear.position > RADIO_RANGE):
+                continue
+            gap = merger.position - rear.position - VEHICLE_LENGTH
+            headway = BUMPER_GAP + MERGE_FOLLOW_BUFFER + MERGE_FOLLOW_HEADWAY * rear.speed
+            target = max(0.0, merger.speed + (gap - headway) / 1.5,
+                         rear.speed - APPROACH_DECELERATION * STEP)
+            existing, limit = speed_targets.get(rear.vehicle_id, (rear.desired_speed, math.inf))
+            if target >= existing:
+                continue
+            request = self.requests[merger.vehicle_id]
+            speed_targets[rear.vehicle_id] = (target, limit)
+            self.gap_offers[rear.vehicle_id] = (rear, target, request)
+            rear.decision = f"Leaving room for V{merger.vehicle_id} to merge"
+            self._message(rear, MessageType.YIELD, request, speed=round(target, 2))
 
     def _negotiate(self, lanes):
         emergency_corridor = self._emergency_corridor(lanes)
@@ -421,7 +483,8 @@ class HighwaySimulation:
             r.priority_for is None, r.granted_at is None, r.kind != "merge",
             r.vehicle.eligible_since, r.vehicle.vehicle_id,
         ))
-        merge = next((r for r in pending if r.kind == "merge" and r.vehicle.position >= RAMP_STOP - 30), None)
+        merge = next((r for r in pending if r.kind == "merge"
+                      and r.vehicle.position >= RAMP_STOP - MERGE_OFFER_DISTANCE), None)
         receiver = None
         if self.v2v_enabled:
             receiver = self._merge_receiver(merge, lanes["right"]) if merge else None
@@ -435,6 +498,7 @@ class HighwaySimulation:
                 if r.peers:
                     self._message(v, MessageType.INTENT, r, receivers=r.peers,
                                   eta=round(r.eta, 2), priority_vehicle_id=r.priority_for)
+        self.gap_offers.clear()
         speed_targets = self._gap_offer(merge, receiver)
 
         claimed = set()
@@ -444,10 +508,12 @@ class HighwaySimulation:
             gap = (front.vehicle_id if front else None, rear.vehicle_id if rear else None)
             key = (r.target, gap)
             if r.kind == "merge":
-                in_window = RAMP_STOP - 19 <= v.position <= RAMP_STOP + 1e-6
+                in_window = RAMP_STOP - 19 <= v.position <= RAMP_STAGE_STOP + 1e-6
             else:
                 in_window = v.position + self._lane_change_distance(v) <= ROAD_END
-            safe = in_window and key not in claimed and self._gap_is_safe(v, front, rear)
+            rear_headway = MERGE_REAR_HEADWAY if r.kind == "merge" and self.v2v_enabled else 0.6
+            safe = (in_window and key not in claimed
+                    and self._gap_is_safe(v, front, rear, rear_headway=rear_headway))
             if r.granted_at is not None:
                 if not safe or r.gap != gap or self.sim_time - r.granted_at >= GRANT_TTL:
                     r.granted_at = None
@@ -474,6 +540,11 @@ class HighwaySimulation:
                 claimed.add(key)
             else:
                 v.decision = "Waiting for gap"
+                if self.v2v_enabled and in_window and r.kind in ("priority", "yield"):
+                    self._open_priority_gap(r, front, rear, speed_targets)
+        if self.v2v_enabled:
+            # Keep the actual right-lane follower yielding through lane entry.
+            self._protect_active_merges(lanes["right"], speed_targets)
         self.bus.clear_processed()
         return speed_targets
 
@@ -508,6 +579,15 @@ class HighwaySimulation:
             for front, rear in zip(lane, lane[1:]):
                 leaders[rear.vehicle_id].append(front)
 
+        rolling_ramp = None
+        # Let one uncommitted vehicle use the separated section of the curve.
+        for v in lanes["ramp"]:
+            if not v.target_lane:
+                rolling_ramp = v
+                break
+            if v.position < RAMP_STAGE_STOP + VEHICLE_LENGTH + BUMPER_GAP:
+                break
+
         for v in sorted(self.vehicles, key=lambda car: (-car.position, car.vehicle_id)):
             before = v.position
             speed_before = v.speed
@@ -520,11 +600,18 @@ class HighwaySimulation:
                 target = min(target, follow_speed, safe_speed)
                 limit = min(limit, front.position - VEHICLE_LENGTH - BUMPER_GAP)
             if v.lane == "ramp" and not v.target_lane:
-                limit = min(limit, RAMP_STOP)
-                target = min(target, math.sqrt(2 * APPROACH_DECELERATION * max(0.0, RAMP_STOP - before)))
+                ramp_stop = RAMP_STAGE_STOP if v is rolling_ramp else RAMP_STOP
+                limit = min(limit, ramp_stop)
+                stopping_speed = math.sqrt(2 * RAMP_APPROACH_DECELERATION * max(0.0, ramp_stop - before))
+                creep_speed = math.sqrt(RAMP_CREEP_SPEED ** 2
+                                        + 2 * RAMP_APPROACH_DECELERATION * max(0.0, WAIT_LINE - before))
+                target = min(target, stopping_speed, creep_speed)
             v.speed += max(-v.MAX_DECELERATION * STEP, min(v.MAX_ACCELERATION * STEP, target - v.speed))
             v.position = max(before, min(before + v.speed * STEP, limit))
             v.speed = (v.position - before) / STEP
+            if (v is rolling_ramp and v.decision == "Waiting for gap"
+                    and v.speed > 0 and WAIT_LINE <= v.position < RAMP_STAGE_STOP):
+                v.decision = "Creeping toward merge gap"
             deceleration = (speed_before - v.speed) / STEP
             braking = deceleration >= (3.0 if v.hard_braking else 4.5)
             if braking and not v.hard_braking:

@@ -230,11 +230,11 @@ This platform can be used to study:
 
 Choose **Highway** from the dashboard's scenario selector. The highway has two through lanes and one ramp. Select the traffic level, seed, and V2V mode, then start a new run. Switching scenarios preserves both runs and advances only the selected one.
 
-- Ramp vehicles announce merge intent and ETA as they approach the wait line. They stay on the ramp centerline through the curved connector, stopping behind the wait line when a gap is unavailable. The target-lane follower can slow to open a gap. Vehicles recheck front and rear clearance before entry and reserve both lanes until the maneuver finishes.
-- Vehicles steer gradually for lane changes. A pass starts only for a sustained speed advantage with enough road to complete it. The passing vehicle tracks the slower car and returns once it is clear and the right lane has room. Waiting ramp requests take priority over new passing requests.
+- Ramp vehicles announce merge intent and ETA as they approach the wait line. The lead vehicle can roll slowly into the separated portion of the curve while waiting for a safe gap. With V2V enabled, the mainline follower can slow to open a gap and preserve it until the ramp vehicle finishes merging. Vehicles recheck front and rear clearance before entering the mainline and reserve both lanes through the maneuver.
+- Vehicles steer gradually for lane changes. A pass requires fewer vehicles ahead in the passing lane, a sustained speed advantage, and enough road to complete it. The passing vehicle tracks the slower car and returns after clearing it when there is enough room and the right lane can sustain a similar speed. Waiting ramp requests take priority over new passing requests.
 - Choose **Ambulance**, **Fire truck**, or **Police** in the vehicle selector and dispatch from either lane or the ramp. On the mainline, a responder requests the left lane. With V2V enabled, nearby left-lane traffic yields right when it has a safe gap and ordinary traffic defers new moves into the response corridor. On the ramp, priority goes to the head of the responder's queue so vehicles merge in lane order. Committed maneuvers finish and all vehicles still use the same front and rear gap checks.
 - Emergency metrics show active and completed responses, completed cooperative yields, and average time from dispatch to the simulated downstream exit.
-- **Run comparison** replays the same arrival schedule and vehicle speeds for 120 simulated seconds with V2V on and off. The baseline uses the same gap checks and car-following model. It does not exchange messages or intentionally create gaps.
+- **Run comparison** replays the same arrival schedule and vehicle speeds for 120 simulated seconds with V2V on and off. Both modes use the same base clearance checks and car-following model. Cooperative merges add rear spacing and ask the receiving follower to keep the gap open.
 - Merge success is completed merges divided by ramp vehicles admitted by the end of the observation window. Average merge delay covers completed merges, from the first merge request to the end of the lane change. Throughput counts exits per simulated minute. A hard-braking event begins when actual deceleration reaches 4.5 m/s².
 
 The movement model uses fixed steps and conservative lane occupancy for collision checks. Highway tests cover expiring requests, competing claims, gaps closing after a grant, occupied return lanes, and seeded dense traffic in both modes.
@@ -246,7 +246,6 @@ The architecture is designed to support a wide range of traffic scenarios, inclu
 * Roundabouts
 * Multi-intersection networks
 * Urban road networks
-* Emergency vehicle prioritization
 * Large-scale agent coordination
 * Reinforcement learning for traffic optimization
 
