@@ -226,12 +226,21 @@ This platform can be used to study:
 
 ---
 
+## Highway Coordination
+
+Choose **Highway** from the dashboard's scenario selector. The highway has two through lanes and one ramp. Select the traffic level, seed, and V2V mode, then start a new run. Switching scenarios preserves both runs and advances only the selected one.
+
+- Ramp vehicles announce merge intent and ETA. A car in the target lane can make room within the simulator's deceleration limit. Vehicles recheck front and rear gaps before committing and occupy both lanes during a lane change.
+- Faster vehicles use available gaps to pass in the left lane and return when the right lane has space. A first-ready request for a gap keeps its grant until that gap is rechecked. Waiting ramp requests take priority over new passing requests.
+- **Run comparison** replays the same arrival schedule and vehicle speeds for 120 simulated seconds with V2V on and off. The baseline uses the same gap checks and car-following model. It does not exchange messages or intentionally create gaps.
+- Merge success is completed merges divided by ramp vehicles admitted by the end of the observation window. Average merge delay covers completed merges, from the first merge request to the end of the lane change. Throughput counts exits per simulated minute. A hard-braking event begins when actual deceleration reaches 4.5 m/s².
+
+The movement model uses fixed steps and conservative lane occupancy for collision checks. Highway tests cover expiring requests, competing claims, gaps closing after a grant, occupied return lanes, and seeded dense traffic in both modes.
+
 ## Future Extensions
 
 The architecture is designed to support a wide range of traffic scenarios, including:
 
-* Lane-change negotiation
-* Highway merging
 * Roundabouts
 * Multi-intersection networks
 * Urban road networks
