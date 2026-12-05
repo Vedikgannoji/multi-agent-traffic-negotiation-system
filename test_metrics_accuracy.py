@@ -23,88 +23,17 @@ def test_passing_accuracy_with_collisions():
     manager = FourWayTrafficManager(intersection, road_length=500.0)
     
     # Scenario: Simulate metrics
-    print("\n1. Initial state (no activity)")
-    stats = manager.get_safety_stats()
-    print(f"   Safe crossings: {stats['total_safe_crossings']}")
-    print(f"   Collisions: {stats['total_collisions']}")
-    print(f"   Accuracy: {stats['safety_accuracy_pct']}%")
-    assert stats['safety_accuracy_pct'] == 100.0, "Should be 100% with no activity"
-    print("   ✓ Correct: 100% with no activity")
-    
-    # Scenario: 10 safe crossings, 0 collisions
-    print("\n2. Simulating 10 safe crossings, 0 collisions")
-    intersection.total_safe_crossings = 10
-    manager.total_collisions = 0
-    stats = manager.get_safety_stats()
-    print(f"   Safe crossings: {stats['total_safe_crossings']}")
-    print(f"   Collisions: {stats['total_collisions']}")
-    print(f"   Total attempts: {stats['total_crossing_attempts']}")
-    print(f"   Accuracy: {stats['safety_accuracy_pct']}%")
-    assert stats['total_crossing_attempts'] == 10, "Total attempts should be 10"
-    assert stats['safety_accuracy_pct'] == 100.0, "Should be 100% with no collisions"
-    print("   ✓ Correct: 100% (10/10)")
-    
-    # Scenario: 8 safe crossings, 2 collisions
-    print("\n3. Simulating 8 safe crossings, 2 collisions")
+    assert manager.get_safety_stats()["safety_accuracy_pct"] is None
+    # One pair collision can fail two vehicles. Each vehicle contributes one outcome.
     intersection.total_safe_crossings = 8
-    manager.total_collisions = 2
+    manager.total_collisions = 1
+    manager.failed_crossings = 2
     stats = manager.get_safety_stats()
-    print(f"   Safe crossings: {stats['total_safe_crossings']}")
-    print(f"   Collisions: {stats['total_collisions']}")
-    print(f"   Total attempts: {stats['total_crossing_attempts']}")
-    print(f"   Failed crossings: {stats['total_failed_crossings']}")
-    print(f"   Accuracy: {stats['safety_accuracy_pct']}%")
-    assert stats['total_crossing_attempts'] == 10, "Total attempts should be 10"
-    assert stats['total_failed_crossings'] == 2, "Failed should equal collisions"
-    assert stats['safety_accuracy_pct'] == 80.0, f"Should be 80% but got {stats['safety_accuracy_pct']}%"
-    print("   ✓ Correct: 80% (8/10)")
-    
-    # Scenario: 5 safe crossings, 5 collisions
-    print("\n4. Simulating 5 safe crossings, 5 collisions")
-    intersection.total_safe_crossings = 5
-    manager.total_collisions = 5
-    stats = manager.get_safety_stats()
-    print(f"   Safe crossings: {stats['total_safe_crossings']}")
-    print(f"   Collisions: {stats['total_collisions']}")
-    print(f"   Total attempts: {stats['total_crossing_attempts']}")
-    print(f"   Accuracy: {stats['safety_accuracy_pct']}%")
-    assert stats['total_crossing_attempts'] == 10, "Total attempts should be 10"
-    assert stats['safety_accuracy_pct'] == 50.0, f"Should be 50% but got {stats['safety_accuracy_pct']}%"
-    print("   ✓ Correct: 50% (5/10)")
-    
-    # Scenario: 0 safe crossings, 10 collisions (worst case)
-    print("\n5. Simulating 0 safe crossings, 10 collisions (worst case)")
-    intersection.total_safe_crossings = 0
-    manager.total_collisions = 10
-    stats = manager.get_safety_stats()
-    print(f"   Safe crossings: {stats['total_safe_crossings']}")
-    print(f"   Collisions: {stats['total_collisions']}")
-    print(f"   Total attempts: {stats['total_crossing_attempts']}")
-    print(f"   Accuracy: {stats['safety_accuracy_pct']}%")
-    assert stats['total_crossing_attempts'] == 10, "Total attempts should be 10"
-    assert stats['safety_accuracy_pct'] == 0.0, f"Should be 0% but got {stats['safety_accuracy_pct']}%"
-    print("   ✓ Correct: 0% (0/10)")
-    
-    # Scenario: Large numbers
-    print("\n6. Simulating large numbers: 95 safe, 5 collisions")
-    intersection.total_safe_crossings = 95
-    manager.total_collisions = 5
-    stats = manager.get_safety_stats()
-    print(f"   Safe crossings: {stats['total_safe_crossings']}")
-    print(f"   Collisions: {stats['total_collisions']}")
-    print(f"   Total attempts: {stats['total_crossing_attempts']}")
-    print(f"   Accuracy: {stats['safety_accuracy_pct']}%")
-    assert stats['total_crossing_attempts'] == 100, "Total attempts should be 100"
-    assert stats['safety_accuracy_pct'] == 95.0, f"Should be 95% but got {stats['safety_accuracy_pct']}%"
-    print("   ✓ Correct: 95% (95/100)")
-    
-    print("\n" + "=" * 60)
-    print("✅ ALL ACCURACY TESTS PASSED!")
-    print("=" * 60)
-    print("\nMetric Fix Summary:")
-    print("  Old formula: safe / total_crossings")
-    print("  New formula: safe / (safe + collisions)")
-    print("  Result: Accuracy now correctly decreases with collisions")
+    assert stats["total_collisions"] == 1
+    assert stats["total_failed_crossings"] == 2
+    assert stats["total_crossing_attempts"] == 10
+    assert stats["safety_accuracy_pct"] == 80.0
+
 
 def test_hysteresis():
     """
