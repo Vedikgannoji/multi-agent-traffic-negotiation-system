@@ -18,17 +18,8 @@ class VehicleInterpolator {
         const ex = this.vehicles.get(vehicle.id);
         ex.prevPosition    = ex.currentPosition;
         ex.targetPosition  = vehicle.position;
-        ex.prevAgentState  = ex.currentAgentState;
         
-        // Track state timestamps for visual holding
         ex.backendAgentState = vehicle.agent_state;
-        if (vehicle.agent_state === 'negotiating') {
-          ex.lastNegotiatingTime = now;
-        } else if (vehicle.agent_state === 'yielding') {
-          ex.lastYieldingTime = now;
-        }
-
-        ex.targetAgentState = vehicle.agent_state;
         ex.lastUpdate      = now;
         ex.source          = vehicle.source;
         ex.destination     = vehicle.destination;
@@ -49,14 +40,10 @@ class VehicleInterpolator {
           prevPosition:      vehicle.position,
           currentPosition:   vehicle.position,
           targetPosition:    vehicle.position,
-          prevAgentState:    vehicle.agent_state,
-          currentAgentState: vehicle.agent_state,
-          targetAgentState:  vehicle.agent_state,
           backendAgentState: vehicle.agent_state,
-          lastNegotiatingTime: vehicle.agent_state === 'negotiating' ? now : 0,
-          lastYieldingTime: vehicle.agent_state === 'yielding' ? now : 0,
           source:            vehicle.source,
           destination:       vehicle.destination,
+          vehicle_type:      vehicle.vehicle_type,
           turn_type:         vehicle.turn_type,
           speed:             vehicle.speed,
           colliding:         vehicle.colliding ?? false,
@@ -83,23 +70,13 @@ class VehicleInterpolator {
       const t = Math.min((now - v.lastUpdate) / POLL_INTERVAL, 1.0);
       v.currentPosition = v.prevPosition + (v.targetPosition - v.prevPosition) * t;
       
-      // Determine displays state with a 1.5 second (1500ms) visual hold for negotiating and yielding
-      let displayState = v.backendAgentState;
-      if (displayState !== 'negotiating' && displayState !== 'yielding') {
-        if (v.lastYieldingTime && now - v.lastYieldingTime < 1500) {
-          displayState = 'yielding';
-        } else if (v.lastNegotiatingTime && now - v.lastNegotiatingTime < 1500) {
-          displayState = 'negotiating';
-        }
-      }
-      
-      v.currentAgentState = displayState;
       out.push({ 
         id: v.id, 
         position: v.currentPosition, 
-        agent_state: v.currentAgentState,
+        agent_state: v.backendAgentState,
         source: v.source, 
         destination: v.destination,
+        vehicle_type: v.vehicle_type,
         turn_type: v.turn_type, 
         speed: v.speed,
         colliding: v.colliding ?? false,
@@ -116,7 +93,7 @@ class VehicleInterpolator {
 }
 
 // ─── Main component ──────────────────────────────────────────────────────────
-export default function TrafficSimulation({ backendVehicles, intersectionState, roadInfo, isConnected, conflictEdges = [] }) {
+export default function TrafficSimulation({ backendVehicles, intersectionState, isConnected, conflictEdges = [] }) {
   const [vehicles, setVehicles] = useState([]);
   const interpolatorRef = useRef(new VehicleInterpolator());
   const animationFrameRef = useRef(null);
@@ -138,7 +115,7 @@ export default function TrafficSimulation({ backendVehicles, intersectionState, 
     return () => cancelAnimationFrame(animationFrameRef.current);
   }, []);
 
-  if (!isConnected || !roadInfo) {
+  if (!isConnected || !intersectionState) {
     return (
       <div className="sim-offline">
         <div className="sim-offline-box">
@@ -153,36 +130,33 @@ export default function TrafficSimulation({ backendVehicles, intersectionState, 
   return (
     <div className="sim-root">
       <div className="sim-canvas-wrap">
-        {intersectionState && (
-          <IntersectionSVG
-            vehicles={vehicles}
-            intersection={intersectionState}
-            roadInfo={roadInfo}
-            conflictEdges={conflictEdges}
-          />
-        )}
+        <IntersectionSVG
+          vehicles={vehicles}
+          intersection={intersectionState}
+          conflictEdges={conflictEdges}
+        />
       </div>
     </div>
   );
 }
 
 // ─── SVG canvas ──────────────────────────────────────────────────────────────
-function IntersectionSVG({ vehicles, intersection, roadInfo, conflictEdges = [] }) {
+function IntersectionSVG({ vehicles, intersection, conflictEdges = [] }) {
   const { center_x: cx, center_y: cy, size } = intersection;
   const [hoveredId, setHoveredId] = useState(null);
   const roadWidth = 54;
   const halfSize  = size / 2;
-  const stopOff   = 16;
+  const stop = intersection.stop_positions;
   const dash      = '8 6';
 
-  const isBusy = (intersection.occupancy || 0) >= (intersection.max_occupancy || 2);
+  const isBusy = (intersection.intersection_occupancy || 0) >= (intersection.max_occupancy || 2);
 
   const getCoordinates = (v) => {
     let x, y;
-    if (v.source === 'north') { x = cx - 13; y = v.position; }
-    else if (v.source === 'south') { x = cx + 13; y = v.position; }
-    else if (v.source === 'east')  { x = v.position; y = cy - 13; }
-    else                           { x = v.position; y = cy + 13; }
+    if (v.source === 'north') { x = cx - 12; y = v.position; }
+    else if (v.source === 'south') { x = cx + 12; y = v.position; }
+    else if (v.source === 'east')  { x = v.position; y = cy - 12; }
+    else                           { x = v.position; y = cy + 12; }
     return { x, y };
   };
 
@@ -207,10 +181,10 @@ function IntersectionSVG({ vehicles, intersection, roadInfo, conflictEdges = [] 
 
       {/* Stop lines (soft crimson/red) */}
       <g stroke="#f43f5e" strokeWidth="2.5" opacity="0.9">
-        <line x1={cx - roadWidth/2} y1={cy - halfSize - stopOff} x2={cx + roadWidth/2} y2={cy - halfSize - stopOff}/>
-        <line x1={cx - roadWidth/2} y1={cy + halfSize + stopOff} x2={cx + roadWidth/2} y2={cy + halfSize + stopOff}/>
-        <line x1={cx - halfSize - stopOff} y1={cy - roadWidth/2} x2={cx - halfSize - stopOff} y2={cy + roadWidth/2}/>
-        <line x1={cx + halfSize + stopOff} y1={cy - roadWidth/2} x2={cx + halfSize + stopOff} y2={cy + roadWidth/2}/>
+        <line x1={cx} y1={stop.south} x2={cx + roadWidth / 2} y2={stop.south} />
+        <line x1={cx - roadWidth / 2} y1={stop.north} x2={cx} y2={stop.north} />
+        <line x1={stop.east} y1={cy - roadWidth / 2} x2={stop.east} y2={cy} />
+        <line x1={stop.west} y1={cy} x2={stop.west} y2={cy + roadWidth / 2} />
       </g>
 
       {/* Intersection reservation boundary (thin blue dashed border) */}
@@ -221,7 +195,7 @@ function IntersectionSVG({ vehicles, intersection, roadInfo, conflictEdges = [] 
         strokeWidth="1.5" strokeDasharray="4,4"
       />
 
-      {/* V2V Conflict Edges (Decentralized Coordination Graph Overlay) */}
+      {/* V2V route conflicts */}
       {conflictEdges.map(([id1, id2], idx) => {
         const v1 = vehicleMap.get(id1);
         const v2 = vehicleMap.get(id2);
@@ -275,9 +249,10 @@ function IntersectionSVG({ vehicles, intersection, roadInfo, conflictEdges = [] 
         const lines = [
           `Vehicle V${v.id} (${v.source.toUpperCase()} → ${v.destination.toUpperCase()})`,
           `──────────────────────────────`,
+          v.vehicle_type && v.vehicle_type !== 'standard' ? v.vehicle_type.replace('_', ' ').toUpperCase() : null,
           `State: ${(v.agent_state || "NONE").toUpperCase()}`,
           `Speed: ${v.speed ? v.speed.toFixed(1) + ' m/s' : '0.0 m/s'}`,
-          `ETA: ${v.eta !== undefined ? v.eta.toFixed(2) + 's' : 'N/A'}`,
+          `ETA: ${v.eta !== undefined ? v.eta.toFixed(2) + 's (sim clock)' : 'N/A'}`,
           `Reservation: ${v.reservation_state || 'NONE'}`,
           v.reservation_state === 'CONFIRMED' && v.reserved_time_window
             ? `Window: [${v.reserved_time_window[0].toFixed(2)}s, ${v.reserved_time_window[1].toFixed(2)}s]`
@@ -344,10 +319,10 @@ function CarShape({ vehicle, cx, cy, onMouseEnter, onMouseLeave }) {
   const { source, position, agent_state, colliding } = vehicle;
 
   let x, y, rotation;
-  if      (source === 'north') { x = cx - 13; y = position; rotation = 180; }
-  else if (source === 'south') { x = cx + 13; y = position; rotation = 0;   }
-  else if (source === 'east')  { x = position; y = cy - 13; rotation = 90;  }
-  else                         { x = position; y = cy + 13; rotation = 270; }
+  if      (source === 'north') { x = cx - 12; y = position; rotation = 180; }
+  else if (source === 'south') { x = cx + 12; y = position; rotation = 0;   }
+  else if (source === 'east')  { x = position; y = cy - 12; rotation = 90;  }
+  else                         { x = position; y = cy + 12; rotation = 270; }
 
   // Harmonized Light-theme Colors
   const stateColors = {
@@ -361,7 +336,8 @@ function CarShape({ vehicle, cx, cy, onMouseEnter, onMouseLeave }) {
   };
 
   const color = colliding ? '#ef4444' : (stateColors[agent_state] || '#64748b');
-  const strokeColor = '#ffffff';
+  const isEmergency = vehicle.vehicle_type && vehicle.vehicle_type !== 'standard';
+  const strokeColor = isEmergency ? '#b45309' : '#ffffff';
 
   return (
     <g
@@ -370,7 +346,8 @@ function CarShape({ vehicle, cx, cy, onMouseEnter, onMouseLeave }) {
       onMouseLeave={onMouseLeave}
       style={{ cursor: 'pointer' }}
     >
-      {/* Sleek Minimalist Car Rect */}
+      {isEmergency && <ellipse rx="12" ry="19" fill="none" stroke="#f59e0b" strokeWidth="2" />}
+      {/* Car body */}
       <rect 
         x="-7" 
         y="-14" 
@@ -391,6 +368,7 @@ function CarShape({ vehicle, cx, cy, onMouseEnter, onMouseLeave }) {
       <circle cx="-3.5" cy="-12.5" r="1.2" fill="#fffef0" />
       <circle cx="3.5"  cy="-12.5" r="1.2" fill="#fffef0" />
 
+      {isEmergency && <rect x="-4.5" y="-3" width="9" height="4" rx="1" fill="#fbbf24" stroke="#78350f" />}
       {/* State label: NEGOT or YIELD with clean capsules */}
       {(agent_state === 'negotiating' || agent_state === 'yielding') && (
         <g transform={`rotate(${-rotation}) translate(0, -22)`}>
