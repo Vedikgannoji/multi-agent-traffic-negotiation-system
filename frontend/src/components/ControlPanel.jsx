@@ -1,20 +1,17 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import './ControlPanel.css';
 
-export default function ControlPanel({ simulationState, isConnected, onControlAction }) {
+export default function ControlPanel({ simulationState, isConnected, onControlAction, controlError }) {
   const control = simulationState?.control || null;
   const controlMode = control?.control_mode || "assisted";
   const speed = control?.speed || 1.0;
   const paused = control?.paused || false;
   
-  // Local state for immediate slider tracking
-  const [sliderTarget, setSliderTarget] = useState(4);
-
-  useEffect(() => {
-    if (control?.target_vehicle_count !== undefined) {
-      setSliderTarget(control.target_vehicle_count);
-    }
-  }, [control?.target_vehicle_count]);
+  const [draftTarget, setDraftTarget] = useState(null);
+  const [vehicleType, setVehicleType] = useState('standard');
+  const sliderTarget = draftTarget ?? control?.target_vehicle_count ?? 4;
+  const emergency = simulationState?.emergency;
+  const responseTime = value => value == null ? '—' : `${value.toFixed(1)} s`;
 
   if (!isConnected || !simulationState) {
     return (
@@ -41,8 +38,10 @@ export default function ControlPanel({ simulationState, isConnected, onControlAc
     onControlAction('/control/reset', 'POST');
   };
 
-  const updateCount = (n) => {
-    onControlAction('/control/vehicle-count', 'POST', { target_count: n });
+  const updateCount = async () => {
+    if (draftTarget === null) return;
+    await onControlAction('/control/vehicle-count', 'POST', { target_count: draftTarget });
+    setDraftTarget(value => value === draftTarget ? null : value);
   };
 
   const setControlMode = (mode) => {
@@ -50,7 +49,7 @@ export default function ControlPanel({ simulationState, isConnected, onControlAc
   };
 
   const triggerSpawn = (direction) => {
-    onControlAction(`/spawn/${direction}`, 'POST');
+    onControlAction(`/spawn/${direction}`, 'POST', { vehicle_type: vehicleType });
   };
 
   return (
@@ -62,6 +61,8 @@ export default function ControlPanel({ simulationState, isConnected, onControlAc
           {paused ? 'Paused' : 'Active'}
         </span>
       </div>
+
+      {controlError && <p className="cp-error" role="alert">{controlError}</p>}
 
       {/* Play / Pause / Reset */}
       <section className="cp-section">
@@ -123,22 +124,33 @@ export default function ControlPanel({ simulationState, isConnected, onControlAc
         <input
           type="range"
           min="0"
-          max="20"
+          max={control?.max_vehicle_count ?? 30}
+          aria-label="Target vehicle density"
           value={sliderTarget}
           className="cp-slider"
-          onChange={e => setSliderTarget(+e.target.value)}
-          onMouseUp={() => updateCount(sliderTarget)}
-          onTouchEnd={() => updateCount(sliderTarget)}
+          onChange={e => setDraftTarget(+e.target.value)}
+          onPointerUp={updateCount}
+          onKeyUp={updateCount}
+          onBlur={updateCount}
         />
         <div className="cp-slider-ends">
           <span>0</span>
-          <span>20</span>
+          <span>{control?.max_vehicle_count ?? 30}</span>
         </div>
       </section>
 
       {/* Manual Vehicle Spawning */}
       <section className="cp-section cp-section--last">
-        <p className="cp-label">Manual Spawn Agent</p>
+        <p className="cp-label">Spawn Vehicle</p>
+        <label className="cp-vehicle-type">
+          Vehicle type
+          <select value={vehicleType} onChange={event => setVehicleType(event.target.value)}>
+            <option value="standard">Standard</option>
+            <option value="ambulance">Ambulance</option>
+            <option value="fire_truck">Fire truck</option>
+            <option value="police">Police</option>
+          </select>
+        </label>
         <div className="cp-grid-spawn">
           <button className="cp-btn cp-btn--spawn" onClick={() => triggerSpawn('north')}>
             ↑ North
@@ -153,6 +165,21 @@ export default function ControlPanel({ simulationState, isConnected, onControlAc
             ← West
           </button>
         </div>
+      </section>
+      <section className="cp-section cp-section--last">
+        <p className="cp-label">Emergency Response</p>
+        <p className="cp-emergency-status" aria-live="polite">
+          {emergency?.priority_vehicle_id
+            ? `Priority V${emergency.priority_vehicle_id} · ${emergency.priority_direction}bound approach`
+            : 'No active priority request'}
+        </p>
+        <dl className="cp-emergency-metrics">
+          <div><dt>Dispatched</dt><dd>{emergency?.dispatched ?? 0}</dd></div>
+          <div><dt>Reached intersection</dt><dd>{emergency?.reached_intersection ?? 0}</dd></div>
+          <div><dt>Failed before entry</dt><dd>{emergency?.failed_before_entry ?? 0}</dd></div>
+          <div><dt>Last response</dt><dd>{responseTime(emergency?.last_response_seconds)}</dd></div>
+          <div><dt>Average response</dt><dd>{responseTime(emergency?.average_response_seconds)}</dd></div>
+        </dl>
       </section>
     </aside>
   );
