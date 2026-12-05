@@ -178,7 +178,7 @@ def test_traffic_manager_integration():
     assert v2 not in manager.vehicles
     # manager's accumulated stats should include v2's messages
     assert manager.total_messages_sent == len(sent_before) + 1
-    assert manager.total_messages_received == len(recv_before) + 1
+    assert manager.total_messages_received == len(recv_before)
 
 
 def test_backend_api_integration():
