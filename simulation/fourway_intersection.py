@@ -83,6 +83,7 @@ class FourWayIntersection:
         self._clearance_timer: float   = 0.0
         self._pending_phase: Optional[str] = None
         self._draining_from_phase: Optional[str] = None
+        self.priority_direction = None
 
         # Grant state
         self.granted_vehicle_ids: Set[int] = set()
@@ -169,28 +170,26 @@ class FourWayIntersection:
 
     def is_between_stop_and_intersection(self, vehicle: Vehicle) -> bool:
         """Check if vehicle is between stop line and intersection boundary."""
-        d   = vehicle.route.source
-        pos = vehicle.position
-        if d == Direction.NORTH:
-            return self.y_max < pos <= self.y_max + STOP_DISTANCE
-        elif d == Direction.SOUTH:
-            return self.y_min - STOP_DISTANCE <= pos < self.y_min
-        elif d == Direction.EAST:
-            return self.x_min - STOP_DISTANCE <= pos < self.x_min
-        else:
-            return self.x_max < pos <= self.x_max + STOP_DISTANCE
+        return self.get_distance_to_stop_line(vehicle) < 0 and not (
+            self.is_in_intersection(vehicle) or
+            vehicle.is_past_intersection(self.center_x, self.center_y)
+        )
 
-    def is_fully_clear(self, vehicle: Vehicle) -> bool:
+    def is_clear_for_admission(self, vehicle: Vehicle) -> bool:
+        """The rear has passed the box, with a three-metre buffer."""
+        return self.is_fully_clear(vehicle, clearance=vehicle.LENGTH / 2 + 3.0)
+
+    def is_fully_clear(self, vehicle: Vehicle, clearance: float = CLEARANCE_DISTANCE) -> bool:
         d   = vehicle.route.source
         pos = vehicle.position
         if d == Direction.NORTH:
-            return pos < self.y_min - CLEARANCE_DISTANCE
+            return pos < self.y_min - clearance
         elif d == Direction.SOUTH:
-            return pos > self.y_max + CLEARANCE_DISTANCE
+            return pos > self.y_max + clearance
         elif d == Direction.EAST:
-            return pos > self.x_max + CLEARANCE_DISTANCE
+            return pos > self.x_max + clearance
         else:
-            return pos < self.x_min - CLEARANCE_DISTANCE
+            return pos < self.x_min - clearance
 
     # ══════════════════════════════════════════════════════════════════════════
     # PHASE ARBITER
@@ -234,7 +233,7 @@ class FourWayIntersection:
         if self.is_in_intersection(vehicle):
             return True
 
-        if self.is_between_stop_and_intersection(vehicle) and vehicle.current_speed > 0.5:
+        if self.is_between_stop_and_intersection(vehicle):
             return True
 
         if vid not in self.granted_vehicle_ids:
@@ -256,35 +255,20 @@ class FourWayIntersection:
         return len(self.vehicles_inside)
 
     def _any_vehicle_in_conflict_zone(self, corridor_dirs: List[str]) -> bool:
-        """Check if ANY vehicle from given corridor is in the conflict zone."""
+        """Check for a grant or physical occupancy of the protected segment."""
         for v in self._all_vehicles:
             if v.state == VehicleState.COLLIDED:
                 continue
             if v.route.source not in corridor_dirs:
                 continue
-            if self.is_in_intersection(v):
-                return True
-            if self.is_between_stop_and_intersection(v) and v.current_speed > 0.1:
+            if self.get_distance_to_stop_line(v) < 0 and not self.is_clear_for_admission(v):
                 return True
             if v.vehicle_id in self.granted_vehicle_ids:
                 return True
         return False
 
     def _is_intersection_fully_safe_for_switch(self) -> bool:
-        """
-        Safety check for corridor handover.
-        
-        Safe when:
-          1. No vehicle from ANY corridor is inside the intersection
-          2. No DRAINING corridor vehicle has a grant
-          3. No DRAINING corridor vehicle is between stop line and intersection
-             with any speed
-        
-        NOTE: We do NOT check committed_vehicles globally because incoming
-        corridor vehicles at their stop line are irrelevant — they are being
-        stopped/clamped and cannot cause a handover collision.
-        """
-        # Check 1: No vehicles inside intersection from ANY corridor
+        """Wait for the draining corridor to clear its protected segment."""
         if len(self.vehicles_inside) > 0:
             return False
 
@@ -295,13 +279,10 @@ class FourWayIntersection:
                 continue
             if v.route.source not in draining_dirs:
                 continue
-            if self.is_in_intersection(v):
-                return False
             if v.vehicle_id in self.granted_vehicle_ids:
                 return False
-            if self.is_between_stop_and_intersection(v) and v.current_speed > 0.1:
+            if self.get_distance_to_stop_line(v) < 0 and not self.is_clear_for_admission(v):
                 return False
-
         return True
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -315,6 +296,11 @@ class FourWayIntersection:
           ACTIVE → DRAINING → CLEARANCE → ACTIVE
         """
         self.phase_elapsed += dt
+        priority_phase = None
+        if self.priority_direction is not None:
+            priority_phase = PHASE_NS if self.priority_direction in PHASE_DIRS[PHASE_NS] else PHASE_EW
+            if self._handover_state != HANDOVER_ACTIVE:
+                self._pending_phase = priority_phase
 
         # ── CLEARANCE state ───────────────────────────────────────────────────
         if self._handover_state == HANDOVER_CLEARANCE:
@@ -331,7 +317,7 @@ class FourWayIntersection:
                 if self.is_in_intersection(v):
                     still_risky = True
                     break
-                if self.is_between_stop_and_intersection(v) and v.current_speed > 0.1:
+                if self.is_between_stop_and_intersection(v):
                     still_risky = True
                     break
             if still_risky:
@@ -377,6 +363,7 @@ class FourWayIntersection:
         min_elapsed = self.phase_elapsed >= MIN_PHASE_DURATION
 
         if self.current_phase == PHASE_IDLE:
+            self._pending_phase = priority_phase
             self._activate_new_phase(all_vehicles, current_time)
             return
 
@@ -386,14 +373,40 @@ class FourWayIntersection:
         if self.phase_elapsed >= MAX_PHASE_DURATION and opposite_waiting:
             should_switch = True
 
+        if priority_phase is not None:
+            should_switch = priority_phase != self.current_phase
+            for v in all_vehicles:
+                if (v.route.source != self.priority_direction
+                        and v.vehicle_id in self.granted_vehicle_ids
+                        and not self.is_committed_to_cross(v)):
+                    self._revoke_grant(v.vehicle_id)
+
         if should_switch:
             self._handover_state = HANDOVER_DRAINING
             self._draining_from_phase = self.current_phase
             self._draining_for_switch = True
-            self._pending_phase = opposite_phase
+            self._pending_phase = priority_phase or opposite_phase
             return
 
         self._issue_grant(current_time)
+
+    def reset_control(self):
+        """Reset arbitration on a mode change while vehicles keep their positions."""
+        self._revoke_all_grants()
+        self.current_phase = PHASE_IDLE
+        self.phase_elapsed = 0.0
+        self._handover_state = HANDOVER_ACTIVE
+        self._clearance_timer = 0.0
+        self._pending_phase = None
+        self._draining_from_phase = None
+        self._draining_for_switch = False
+        self.priority_direction = None
+        self.vehicles_inside.clear()
+        self.committed_vehicles.clear()
+        for queue in self.queues.values():
+            queue.clear()
+        self.active_reservations.clear()
+        self.reservations.clear()
 
     def _revoke_all_grants(self):
         self.granted_vehicle_ids.clear()
@@ -464,6 +477,8 @@ class FourWayIntersection:
             return
 
         for d in active_dirs:
+            if self.priority_direction is not None and d != self.priority_direction:
+                continue
             q = self.queues[d]
             if not q:
                 continue
@@ -644,7 +659,8 @@ class FourWayIntersection:
     # ══════════════════════════════════════════════════════════════════════════
 
     def run_arbiter(self, all_vehicles: List[Vehicle], dt: float,
-                    current_time: float):
+                    current_time: float, priority_vehicle: Optional[Vehicle] = None):
+        self.priority_direction = priority_vehicle.route.source if priority_vehicle else None
         self._all_vehicles = all_vehicles
         live_ids = {v.vehicle_id for v in all_vehicles}
 
@@ -726,6 +742,7 @@ class FourWayIntersection:
             "center_x":            self.center_x,
             "center_y":            self.center_y,
             "size":                self.size,
+            "stop_positions":      {d: self.get_stop_position(d) for d in Direction.all()},
             "current_phase":       self.current_phase,
             "handover_state":      self._handover_state,
             "phase_elapsed":       round(self.phase_elapsed, 2),
