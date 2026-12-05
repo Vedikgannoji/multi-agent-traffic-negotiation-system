@@ -129,12 +129,12 @@ def test_negotiation_resolution():
     engine = NegotiationEngine()
 
     # NS vehicle with high wait → higher priority
-    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=290.0)
+    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=330.0)
     v1.agent_state = AgentState.NEGOTIATING
     v1.waiting_time = 15.0
 
     # EW vehicle with low wait → lower priority
-    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=210.0)
+    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=170.0)
     v2.agent_state = AgentState.NEGOTIATING
     v2.waiting_time = 1.0
 
@@ -152,11 +152,11 @@ def test_yielding_agent_state():
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     engine = NegotiationEngine()
 
-    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=290.0)
+    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=330.0)
     v1.agent_state = AgentState.NEGOTIATING
     v1.waiting_time = 20.0  # High priority → PROCEED
 
-    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=210.0)
+    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=170.0)
     v2.agent_state = AgentState.NEGOTIATING
     v2.waiting_time = 0.0  # Low priority → YIELD
 
@@ -172,10 +172,10 @@ def test_grant_holders_skip_negotiation():
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     engine = NegotiationEngine()
 
-    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=290.0)
+    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=330.0)
     v1.agent_state = AgentState.NEGOTIATING
 
-    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=210.0)
+    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=170.0)
     v2.agent_state = AgentState.NEGOTIATING
 
     # Give v1 a grant — it should be excluded from negotiation
@@ -197,18 +197,25 @@ def test_negotiation_stats():
     assert engine.successful_negotiations == 0
     assert engine.yield_decisions == 0
 
-    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=290.0)
+    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=330.0)
     v1.agent_state = AgentState.NEGOTIATING
     v1.waiting_time = 10.0
 
-    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=210.0)
+    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=170.0)
     v2.agent_state = AgentState.NEGOTIATING
     v2.waiting_time = 1.0
 
     engine.evaluate([v1, v2], intersection)
 
     assert engine.negotiations_initiated == 1, f"Expected 1 negotiation initiated, got {engine.negotiations_initiated}"
-    assert engine.successful_negotiations == 1, f"Expected 1 successful negotiation, got {engine.successful_negotiations}"
+    assert engine.successful_negotiations == 0
+    engine.evaluate([v1, v2], intersection, current_time=0.5)
+    assert engine.negotiations_initiated == 1
+    v1.position = 250.0
+    v1.agent_state = AgentState.CROSSING
+    engine.evaluate([v1, v2], intersection, current_time=1.0)
+    assert engine.successful_negotiations == 1
+    assert v2.v2v_yield_locked  # Winner has entered but has yet to clear.
     assert engine.yield_decisions == 1, f"Expected 1 yield decision, got {engine.yield_decisions}"
 
     # Reset check
@@ -224,11 +231,11 @@ def test_v2v_message_broadcasting():
     engine = NegotiationEngine()
     bus = MessageBus()
 
-    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=290.0)
+    v1 = VehicleAgent(vehicle_id=1, route=Route("north", "south"), position=330.0)
     v1.agent_state = AgentState.NEGOTIATING
     v1.waiting_time = 10.0
 
-    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=210.0)
+    v2 = VehicleAgent(vehicle_id=2, route=Route("east", "west"), position=170.0)
     v2.agent_state = AgentState.NEGOTIATING
     v2.waiting_time = 1.0
 
@@ -239,6 +246,7 @@ def test_v2v_message_broadcasting():
 
     # Check message types
     msg_types = {m.message_type for m in bus.messages}
+    assert MessageType.INTENT in msg_types
     assert MessageType.PRIORITY in msg_types, "Expected PRIORITY messages"
     assert MessageType.YIELD in msg_types, "Expected YIELD messages"
     assert MessageType.PROCEED in msg_types, "Expected PROCEED messages"
@@ -341,7 +349,7 @@ def test_negotiation_engine_integration_stats():
 def test_intent_broadcast_with_yielding():
     """Verify that YIELDING state broadcasts intent 'yielding' correctly."""
     route = Route("north", "south")
-    v = VehicleAgent(vehicle_id=1, route=route, position=290.0)
+    v = VehicleAgent(vehicle_id=1, route=route, position=330.0)
     bus = MessageBus()
 
     # Test YIELDING intent
