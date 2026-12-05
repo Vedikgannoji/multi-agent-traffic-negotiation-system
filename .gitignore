@@ -1,0 +1,11 @@
+# Python-generated files and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/venv/
+/.venv/
+
+# Local simulation diagnostics
+/collision_diagnostics.txt
+/deadlock_audit_log.txt
+/switch_log.txt
