@@ -1,7 +1,7 @@
 # Multi-Agent Traffic Negotiation Simulator
 
 <p align="center">
-  Multi-agent traffic simulation platform for autonomous vehicle coordination, communication, negotiation, and reinforcement learning.
+  Multi-agent traffic simulation platform for autonomous vehicle coordination, communication, and negotiation.
 </p>
 
 <p align="center">
@@ -9,7 +9,6 @@
   <img src="https://img.shields.io/badge/FastAPI-API-green" />
   <img src="https://img.shields.io/badge/React-Frontend-61DAFB" />
   <img src="https://img.shields.io/badge/Multi--Agent-Systems-orange" />
-  <img src="https://img.shields.io/badge/Reinforcement-Learning-purple" />
 </p>
 
 ---
@@ -59,45 +58,13 @@ Vehicles can coordinate actions through negotiation mechanisms that support:
 * Resource sharing
 * Safe traffic movement
 
-### Reinforcement Learning Environment
+## Intersection control
 
-The simulator is designed as a training environment for learning:
+- **Reservation Assisted** uses corridor phases, crossing grants, and a drain-and-clear handover. Opposing traffic can cross in parallel along compatible lanes.
+- **Pure V2V** uses the shared simulator negotiation engine to rank lane leaders by waiting time, distance, and queue position. A conflicting movement waits for physical clearance. Agents broadcast intent, ETA, priority, and crossing decisions over an in-memory message bus.
+- **Emergency priority** supports ambulances, fire trucks, and police vehicles in both modes. Priority activates when the emergency vehicle or the head of its queue nears the stop line. Already committed conflicts clear first, then the emergency approach is served. Priority ends once the rear of the emergency vehicle clears the intersection with a three-metre buffer. Dispatch an emergency vehicle using the **Vehicle type** selector and a direction button.
 
-* Efficient navigation policies
-* Cooperative strategies
-* Congestion reduction behaviors
-* Safety-aware decision making
-* Traffic optimization techniques
-
----
-
-## System Architecture
-
-```text
-┌─────────────────────────────┐
-│     Traffic Environment     │
-└──────────────┬──────────────┘
-               │
-               ▼
-┌─────────────────────────────┐
-│     Vehicle Agents          │
-└──────────────┬──────────────┘
-               │
-               ▼
-┌─────────────────────────────┐
-│     Communication Layer     │
-└──────────────┬──────────────┘
-               │
-               ▼
-┌─────────────────────────────┐
-│     Negotiation Engine      │
-└──────────────┬──────────────┘
-               │
-               ▼
-┌─────────────────────────────┐
-│ Reinforcement Learning Layer│
-└─────────────────────────────┘
-```
+The simulator uses a single lane per direction with axis-aligned motion. Destination and turn type are route metadata used by the conflict matrix. The live map visualizes those lanes, the actual stop positions, and V2V conflicts. Reinforcement learning and additional road scenarios are future phases.
 
 ---
 
@@ -164,7 +131,6 @@ Each agent continuously evaluates its environment and updates its behavior accor
 | Frontend   | React, Vite                      |
 | Simulation | Custom Traffic Engine            |
 | Agents     | Autonomous Agent Model           |
-| AI         | Reinforcement Learning           |
 
 ---
 
@@ -179,14 +145,16 @@ cd <repository-name>
 
 ### Backend Setup
 
+Use Python 3.12 with the pinned dependencies.
+
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 Start backend:
 
 ```bash
-uvicorn backend.main:app --reload
+python -m uvicorn backend.main:app --reload
 ```
 
 Backend URL:
@@ -199,7 +167,7 @@ http://localhost:8000
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -223,27 +191,24 @@ http://localhost:5173
 
 ## Metrics
 
-### Traffic Metrics
+| Metric | Definition |
+|---|---|
+| Collision events | New overlapping vehicle pairs detected by the simulator. |
+| Safe and failed crossings | One outcome per vehicle. A collision can fail both vehicles before clearance. Passing accuracy is safe crossings divided by recorded outcomes. |
+| Throughput | Completed crossings per simulated second. |
+| V2V traffic | Sent broadcasts, in-range receptions, and an estimated message rate per simulated second. |
+| Negotiation success | The selected vehicle reached the intersection. Cancelled sessions count as unsuccessful and active sessions are excluded from the success rate. |
+| Emergency response time | Simulated time from manual dispatch to first intersection entry. The dashboard reports the last and average successful response. |
 
-* Active Vehicles
-* Waiting Vehicles
-* Crossing Vehicles
-* Throughput
-* Total Spawned Vehicles
+## Verify
 
-### Safety Metrics
+```bash
+python -m pytest -q
+python test_handover_safety.py
+python run_stress_testing.py
+```
 
-* Safe Crossings
-* Failed Crossings
-* Collisions
-* Passing Accuracy
-
-### Agent Metrics
-
-* Agent States
-* Waiting Times
-* Negotiation Statistics
-* Communication Statistics
+Run `npm run lint` and `npm run build` from `frontend`. See [stress-test results](stress_test_results.md) for the seeded verification matrix.
 
 ---
 
@@ -254,7 +219,6 @@ This platform can be used to study:
 * Multi-Agent Systems
 * Autonomous Vehicles
 * Vehicle-to-Vehicle Communication
-* Reinforcement Learning
 * Cooperative Decision Making
 * Distributed Coordination
 * Intelligent Transportation Systems
@@ -273,6 +237,7 @@ The architecture is designed to support a wide range of traffic scenarios, inclu
 * Urban road networks
 * Emergency vehicle prioritization
 * Large-scale agent coordination
+* Reinforcement learning for traffic optimization
 
 ---
 
