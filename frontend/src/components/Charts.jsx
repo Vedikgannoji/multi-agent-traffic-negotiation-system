@@ -39,7 +39,7 @@ export function LineChart({ data = [], stroke = '#2563eb', fill = 'rgba(37, 99, 
   const maxLabel = useMemo(() => {
     if (data.length === 0) return '0';
     const values = data.map(d => typeof d === 'object' ? d.value : d);
-    return Math.max(...values).toFixed(0);
+    return Number(Math.max(...values).toFixed(2)).toString();
   }, [data]);
 
   return (
@@ -90,7 +90,7 @@ export function BarChart({ data = [], color = '#2563eb', height = 120 }) {
                 width: '100%',
                 maxWidth: '24px',
                 height: `${pct}%`,
-                background: color,
+                background: bar.color ?? color,
                 borderRadius: '3px 3px 0 0',
                 transition: 'height 0.3s ease-in-out'
               }} />
