@@ -2,7 +2,10 @@
 
 import pytest
 
-from simulation.highway import HighwaySimulation, HighwayVehicle, RAMP_END, compare_highway_modes
+from simulation.highway import (
+    HighwaySimulation, HighwayVehicle, LANE_CENTERS, MERGE_END, RAMP_STOP,
+    WAIT_LINE, compare_highway_modes, ramp_pose,
+)
 
 
 def place(sim, lane, position, speed):
@@ -13,8 +16,8 @@ def place(sim, lane, position, speed):
 
 def test_competing_requests_only_grant_one_claim_on_a_gap():
     sim = HighwaySimulation()
-    merger = place(sim, "ramp", 300, 20)
-    passing = place(sim, "left", 295, 20)
+    merger = place(sim, "ramp", RAMP_STOP, 0)
+    passing = place(sim, "left", RAMP_STOP - 2, 20)
     passing.passing = 999  # The passed car has already left the scene.
 
     sim.step(arrivals=False)
@@ -30,8 +33,8 @@ def test_competing_requests_only_grant_one_claim_on_a_gap():
 
 def test_grant_is_revoked_when_a_rear_vehicle_closes_the_gap():
     sim = HighwaySimulation()
-    merger = place(sim, "ramp", 300, 20)
-    rear = place(sim, "right", 255, 20)
+    merger = place(sim, "ramp", RAMP_STOP, 0)
+    rear = place(sim, "right", RAMP_STOP - 70, 14)
     sim.step(arrivals=False)
     assert sim.requests[merger.vehicle_id].granted_at is not None
 
@@ -44,48 +47,81 @@ def test_grant_is_revoked_when_a_rear_vehicle_closes_the_gap():
     assert sim.get_metrics()["collisions"] == 0
 
 
-def test_expired_ramp_request_retries_without_crossing_a_closed_gap():
+def test_expired_request_waits_behind_the_line_then_drives_the_ramp_curve():
     sim = HighwaySimulation()
-    merger = place(sim, "ramp", RAMP_END, 0)
-    front = place(sim, "right", RAMP_END + 3, 0)
-    rear = place(sim, "right", RAMP_END - 15, 0)
+    merger = place(sim, "ramp", RAMP_STOP, 0)
+    merger.desired_speed = 20
+    front = place(sim, "right", RAMP_STOP + 3, 0)
+    rear = place(sim, "right", RAMP_STOP - 15, 0)
     for _ in range(120):
         sim.step(arrivals=False)
 
     assert sim.get_metrics()["expired_requests"] >= 1
-    assert merger.position == RAMP_END
+    assert merger.position + merger.LENGTH / 2 == WAIT_LINE
     assert merger.target_lane is None
     assert sim.requests[merger.vehicle_id].created_at >= 5
+    assert merger.pose() == (LANE_CENTERS["ramp"], 0.0)
     sim.vehicles.remove(front)
     sim.vehicles.remove(rear)
-    for _ in range(35):
+    observed_curve = False
+    for _ in range(300):
         sim.step(arrivals=False)
-    assert merger.lane == "right"
+        assert sim.get_metrics()["collisions"] == 0
+        if WAIT_LINE < merger.position < MERGE_END:
+            observed_curve = True
+            assert merger.pose() == ramp_pose(merger.position)
+            assert merger.occupied_lanes == ("ramp", "right")
+    assert observed_curve
+    assert merger.position > MERGE_END and merger.lane == "right"
+    assert merger.pose() == (LANE_CENTERS["right"], 0.0)
     assert sim.get_metrics()["merges"] == 1
 
 
 def test_overtake_waits_for_occupied_return_lane_then_completes():
     sim = HighwaySimulation()
-    slow = place(sim, "right", 160, 12)
-    fast = place(sim, "right", 130, 21)
-    for _ in range(44):
+    slow = place(sim, "right", 125, 12)
+    fast = place(sim, "right", 100, 24)
+    saw_steering = False
+    for _ in range(150):
         sim.step(arrivals=False)
+        if fast.target_lane:
+            lateral, tangent = fast.pose()
+            saw_steering |= LANE_CENTERS["left"] < lateral < LANE_CENTERS["right"] and tangent < 0
+        if fast.lane == "left":
+            break
+    assert saw_steering
     assert fast.lane == "left"
     assert fast.passing == slow.vehicle_id
+    assert sim.get_metrics()["overtakes"] == 0
 
-    fast.position = slow.position + 15
+    fast.position = slow.position + 25
+    fast.lane_ready_at = sim.sim_time
     blocker = place(sim, "right", fast.position + 4, fast.speed)
     sim.step(arrivals=False)
     assert sim.requests[fast.vehicle_id].granted_at is None
     assert fast.target_lane is None
 
-    # Let the adjacent car lead by enough room for a safe return.
-    blocker.position = fast.position + 65
-    for _ in range(35):
+    blocker.position = fast.position + 85
+    for _ in range(110):
         sim.step(arrivals=False)
     assert fast.lane == "right"
     assert sim.get_metrics()["overtakes"] == 1
     assert sim.get_metrics()["collisions"] == 0
+
+
+def test_no_overtake_for_a_transient_slowdown_or_near_the_exit():
+    sim = HighwaySimulation()
+    lead = place(sim, "right", 133, 21)
+    ego = place(sim, "right", 110, 24)
+    lead.speed = 13
+    for _ in range(40):
+        sim.step(arrivals=False)
+        assert ego.target_lane is None
+    lead.position, ego.position = 665, 645
+    lead.desired_speed = lead.speed = 10
+    for _ in range(28):
+        sim.step(arrivals=False)
+        assert ego.target_lane is None
 
 
 @pytest.mark.parametrize("seed", [17, 42, 2026])
@@ -110,15 +146,25 @@ def test_wall_clock_batching_preserves_the_seeded_run():
     assert fast.get_state() == realtime.get_state()
 
 
-def test_gap_offer_slows_a_mainline_follower_within_comfort_limit():
+def test_gap_offer_meters_a_real_recipient_before_the_wait_line():
     speeds = {}
     for enabled in (True, False):
         sim = HighwaySimulation(v2v_enabled=enabled)
-        place(sim, "ramp", 215, 14)
-        follower = place(sim, "right", 193, 22)
+        ramp = place(sim, "ramp", RAMP_STOP - 5, 5)
+        leader = place(sim, "right", ramp.position + 4, 12)
+        follower = place(sim, "right", RAMP_STOP - 73, 20)
         sim.step(arrivals=False)
         speeds[enabled] = follower.speed
-        assert follower.speed >= 22 - follower.MAX_DECELERATION * 0.05 - 1e-9
+        assert follower.speed >= 20 - follower.MAX_DECELERATION * 0.05 - 1e-9
+        links = sim.get_state()["links"]
+        if enabled:
+            assert {"from": follower.vehicle_id, "to": ramp.vehicle_id, "kind": "yield"} in links
+            assert all(ramp.vehicle_id in (link["from"], link["to"]) for link in links)
+            assert {link["to"] for link in links if link["kind"] == "intent"} == {
+                leader.vehicle_id, follower.vehicle_id,
+            }
+        else:
+            assert links == []
     assert speeds[True] < speeds[False]
 
 

@@ -1,70 +1,134 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import './HighwayDashboard.css';
 
-const laneY = { left: 49, right: 88, ramp: 146 };
 const laneName = { right: 'Right lane', left: 'Left lane', ramp: 'Ramp' };
 const fmt = (value, suffix = '') => value == null ? '—' : `${value}${suffix}`;
 
-function RoadMap({ geometry, vehicles, requests }) {
-  const { length, ramp_start: rampStart, merge_start: mergeStart, ramp_end: rampEnd } = geometry;
+function useMovingVehicles(vehicles, paused) {
+  const [frame, setFrame] = useState(vehicles);
+  const previousFrame = useRef(vehicles);
+  const previousUpdate = useRef(null);
+
+  useEffect(() => {
+    const origin = new Map(previousFrame.current.map(vehicle => [vehicle.id, vehicle]));
+    const now = performance.now();
+    const duration = paused || previousUpdate.current === null ? 0
+      : Math.min(180, now - previousUpdate.current);
+    previousUpdate.current = now;
+    let animation;
+    function animate(time) {
+      const weight = duration ? Math.min(1, (time - now) / duration) : 1;
+      const next = vehicles.map(vehicle => {
+        const previous = origin.get(vehicle.id);
+        if (!previous || previous.position > vehicle.position || weight === 1) return vehicle;
+        return {
+          ...vehicle,
+          position: previous.position + (vehicle.position - previous.position) * weight,
+          lateral: previous.lateral + (vehicle.lateral - previous.lateral) * weight,
+          slope: previous.slope + (vehicle.slope - previous.slope) * weight,
+        };
+      });
+      previousFrame.current = next;
+      setFrame(next);
+      if (weight < 1) animation = requestAnimationFrame(animate);
+    }
+    animation = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(animation);
+  }, [vehicles, paused]);
+
+  return frame;
+}
+
+const linkStyles = {
+  intent: { color: '#fbbf24', label: 'Intent' },
+  grant: { color: '#6ee7b7', label: 'Grant' },
+  yield: { color: '#c4b5fd', label: 'Yield' },
+};
+
+function RoadMap({ geometry, vehicles, requests, links, paused }) {
+  const { length, ramp_path: rampPath, lane_centers: laneCenters, wait_line: waitLine,
+    merge_end: mergeEnd, vehicle_length: vehicleLength } = geometry;
+  const frame = useMovingVehicles(vehicles, paused);
+  const scale = 6.4;
   const x = position => 24 + position;
-  function lanePosition(lane, position) {
-    if (lane !== 'ramp') return laneY[lane];
-    const approach = Math.max(0, Math.min(1, (position - rampStart) / (mergeStart - rampStart)));
-    return 172 + (laneY.ramp - 172) * approach;
-  }
-  const positions = new Map(vehicles.map(vehicle => {
-    const from = lanePosition(vehicle.lane, vehicle.position);
-    const to = vehicle.target ? lanePosition(vehicle.target, vehicle.position) : from;
-    return [vehicle.id, { x: x(vehicle.position), y: from + (to - from) * vehicle.progress }];
-  }));
-  const ramp = `M ${x(rampStart)} 172 L ${x(mergeStart)} ${laneY.ramp} H ${x(rampEnd)} Q ${x(rampEnd + 24)} ${laneY.ramp} ${x(rampEnd + 40)} ${laneY.right}`;
+  const y = lateral => 47 + lateral * scale;
+  const left = y(laneCenters.left);
+  const right = y(laneCenters.right);
+  const ramp = y(laneCenters.ramp);
+  const halfLane = (right - left) / 2;
+  const positions = new Map(frame.map(vehicle => [
+    vehicle.id, { x: x(vehicle.position), y: y(vehicle.lateral) },
+  ]));
+  const pointString = points => points.map(([position, lateral]) => `${x(position)},${y(lateral)}`).join(' ');
+  const curve = pointString(rampPath.filter(([position]) => position >= waitLine));
+  const requesting = new Set(requests.map(request => request.id));
+  const priorityLinks = [...links].sort((a, b) =>
+    Number(a.kind === 'intent') - Number(b.kind === 'intent'));
+  const drawnPairs = new Set();
 
   return (
-    <svg className="highway-map" viewBox={`0 0 ${length + 58} 218`} role="img" aria-label="Live highway traffic, ramp and merge zone">
+    <svg className="highway-map" viewBox={`0 0 ${length + 58} 218`} role="img" aria-label="Live highway traffic and curved ramp merge">
       <rect width={length + 58} height="218" rx="12" fill="#f1f5f9" />
-      <path d={ramp} fill="none" stroke="#334155" strokeWidth="30" strokeLinejoin="round" />
-      <rect x={x(0)} y="27" width={length + 7} height="83" rx="9" fill="#334155" />
-      <path d={`M ${x(0) + 8} 68.5 H ${x(length)}`} stroke="#94a3b8" strokeDasharray="13 9" />
-      <path d={`M ${x(mergeStart)} 104 H ${x(rampEnd + 37)}`} stroke="#fbbf24" strokeWidth="2" strokeDasharray="7 5" />
-      <rect x={x(mergeStart)} y="74" width={rampEnd - mergeStart} height="26" fill="#fbbf24" opacity=".14" rx="3" />
-      <path d={`M ${x(rampEnd)} 132 V 159`} stroke="#fbbf24" strokeWidth="2.5" strokeDasharray="4 3" />
-      <g fill="#dbeafe" fontSize="9" fontWeight="700" letterSpacing="1.2">
-        <text x={x(7)} y="37">LEFT LANE</text>
-        <text x={x(7)} y="104">RIGHT LANE</text>
-        <text x={x(length - 92)} y="37">DIRECTION →</text>
+      <polyline points={pointString(rampPath)} fill="none" stroke="#334155"
+        strokeWidth={halfLane * 2} strokeLinejoin="round" />
+      <rect x={x(0)} y={left - halfLane} width={length + 7} height={halfLane * 4} rx="6" fill="#334155" />
+      <path d={`M ${x(5)} ${left + halfLane} H ${x(length)}`} stroke="#94a3b8" strokeDasharray="12 8" />
+      <polyline points={curve} fill="none" stroke="#fbbf24" opacity=".16"
+        strokeWidth={halfLane * 1.65} strokeLinejoin="round" />
+      <polyline points={curve} fill="none" stroke="#fbbf24" opacity=".65" strokeDasharray="5 5" />
+      <line x1={x(waitLine)} x2={x(waitLine)} y1={ramp - halfLane} y2={ramp + halfLane}
+        stroke="#fbbf24" strokeWidth="2.5" />
+      <g fill="#dbeafe" fontSize="8" fontWeight="700" letterSpacing="1.1">
+        <text x={x(8)} y={left - 5}>LEFT LANE</text>
+        <text x={x(8)} y={right + 8}>RIGHT LANE</text>
+        <text x={x(length - 76)} y={left - 5}>TRAFFIC →</text>
       </g>
-      <g fill="#475569" fontSize="10" fontWeight="650">
-        <text x={x(rampStart - 4)} y="205">ON-RAMP</text>
-        <text x={x(mergeStart + 4)} y="120">MERGE ZONE</text>
-        <text x={x(rampEnd - 24)} y="181">WAIT LINE</text>
+      <g fill="#475569" fontSize="9" fontWeight="700">
+        <text x={x(rampPath[0][0] - 4)} y="209">ON-RAMP</text>
+        <text x={x(waitLine - 24)} y={ramp + 28}>WAIT LINE</text>
+        <text x={x(mergeEnd + 9)} y={right + 30}>MERGE ZONE</text>
       </g>
-      {requests.map(request => {
-        const point = positions.get(request.id);
-        if (!point) return null;
-        const color = request.state === 'requested' ? '#fbbf24' : '#34d399';
+      <defs>
+        {Object.entries(linkStyles).map(([kind, style]) => (
+          <marker key={kind} id={`highway-arrow-${kind}`} viewBox="0 0 8 8" refX="8" refY="4"
+            markerWidth="4" markerHeight="4" orient="auto">
+            <path d="M 0 0 L 8 4 L 0 8 Z" fill={style.color} />
+          </marker>
+        ))}
+      </defs>
+      {priorityLinks.map(link => {
+        const from = positions.get(link.from);
+        const to = positions.get(link.to);
+        const pair = [link.from, link.to].sort((a, b) => a - b).join('-');
+        if (!from || !to || drawnPairs.has(pair)) return null;
+        drawnPairs.add(pair);
+        const { color, label } = linkStyles[link.kind];
+        const distance = Math.hypot(to.x - from.x, to.y - from.y);
+        const inset = distance ? Math.min(4 / distance, 0.25) : 0;
         return (
-          <g key={request.id} stroke={color} fill="none">
-            {request.state !== 'changing' && <line x1={point.x} y1={point.y}
-              x2={point.x} y2={laneY[request.target]} strokeWidth="1.6" strokeDasharray="4 3" />}
-            {request.state === 'granted' && [request.front, request.rear].filter(id => positions.has(id)).map(id => {
-              const peer = positions.get(id);
-              return <line key={id} x1={point.x} y1={laneY[request.target]}
-                x2={peer.x} y2={peer.y} strokeDasharray="3 3" />;
-            })}
-          </g>
+          <line key={pair} x1={from.x} y1={from.y}
+            x2={to.x + (from.x - to.x) * inset} y2={to.y + (from.y - to.y) * inset}
+            stroke={color} strokeWidth="1.4" strokeDasharray="4 3" opacity=".9"
+            markerEnd={`url(#highway-arrow-${link.kind})`}>
+            <title>{`${label}: V${link.from} → V${link.to}`}</title>
+          </line>
         );
       })}
-      {vehicles.map(vehicle => {
+      {frame.map(vehicle => {
         const point = positions.get(vehicle.id);
-        const request = requests.find(item => item.id === vehicle.id);
         const color = vehicle.target ? '#34d399' : vehicle.origin === 'ramp' ? '#fbbf24' : '#60a5fa';
+        const heading = Math.atan(vehicle.slope * scale) * 180 / Math.PI;
+        const width = vehicleLength * 1.85;
         return (
-          <g key={vehicle.id} transform={`translate(${point.x} ${point.y})`}>
-            <title>{`V${vehicle.id} • ${laneName[vehicle.lane]} • ${vehicle.speed} m/s • ${vehicle.decision}`}</title>
-            {request && <rect x="-3.5" y="-4" width="7" height="8" rx="1.5" fill="none" stroke={color} />}
-            <rect x={-geometry.vehicle_length / 2} y="-1.2" width={geometry.vehicle_length}
-              height="2.4" rx=".5" fill={color} stroke="#fff" strokeWidth=".45" />
+          <g key={vehicle.id} transform={`translate(${point.x} ${point.y}) rotate(${heading})`}>
+            <title>{`V${vehicle.id} · ${laneName[vehicle.lane]} · ${vehicle.speed} m/s · ${vehicle.decision}`}</title>
+            {requesting.has(vehicle.id) &&
+              <rect x={-width / 2 - 2} y="-4.4" width={width + 4} height="8.8"
+                rx="2.5" fill="none" stroke={color} strokeWidth="1.15" />}
+            <rect x={-width / 2} y="-2.8" width={width} height="5.6"
+              rx="1.2" fill={color} stroke="#f8fafc" strokeWidth=".45" />
+            <rect x="1.05" y="-2.05" width="1.55" height="4.1" rx=".4" fill="#1e293b" opacity=".8" />
+            <path d="M 3.55 -1.65 v .75 M 3.55 .9 v .75" stroke="#f8fafc" strokeWidth=".65" />
           </g>
         );
       })}
@@ -82,7 +146,7 @@ const metricRows = [
 ];
 
 export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
-  const { control, geometry, metrics, vehicles, requests, events } = state;
+  const { control, geometry, metrics, vehicles, requests, links, events } = state;
   const [settings, setSettings] = useState(() => ({
     seed: control.seed, density: control.density, v2v_enabled: control.v2v_enabled,
   }));
@@ -121,11 +185,12 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
           </div>
           <span className="highway-mode">{control.v2v_enabled ? 'V2V on' : 'V2V off'}</span>
         </div>
-        <RoadMap geometry={geometry} vehicles={vehicles} requests={requests} />
+        <RoadMap geometry={geometry} vehicles={vehicles} requests={requests} links={links} paused={control.paused} />
         <div className="highway-legend">
           <span><i className="legend-mainline" /> Mainline</span>
           <span><i className="legend-ramp" /> Ramp vehicle / request</span>
           <span><i className="legend-grant" /> Granted gap / lane change</span>
+          <span><i className="legend-yield" /> Cooperative yield</span>
         </div>
       </section>
 

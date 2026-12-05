@@ -230,8 +230,8 @@ This platform can be used to study:
 
 Choose **Highway** from the dashboard's scenario selector. The highway has two through lanes and one ramp. Select the traffic level, seed, and V2V mode, then start a new run. Switching scenarios preserves both runs and advances only the selected one.
 
-- Ramp vehicles announce merge intent and ETA. A car in the target lane can make room within the simulator's deceleration limit. Vehicles recheck front and rear gaps before committing and occupy both lanes during a lane change.
-- Faster vehicles use available gaps to pass in the left lane and return when the right lane has space. A first-ready request for a gap keeps its grant until that gap is rechecked. Waiting ramp requests take priority over new passing requests.
+- Ramp vehicles announce merge intent and ETA as they approach the wait line. They stay on the ramp centerline through the curved connector, stopping behind the wait line when a gap is unavailable. The target-lane follower can slow to open a gap. Vehicles recheck front and rear clearance before entry and reserve both lanes until the maneuver finishes.
+- Vehicles steer gradually for lane changes. A pass starts only for a sustained speed advantage with enough road to complete it. The passing vehicle tracks the slower car and returns once it is clear and the right lane has room. Waiting ramp requests take priority over new passing requests.
 - **Run comparison** replays the same arrival schedule and vehicle speeds for 120 simulated seconds with V2V on and off. The baseline uses the same gap checks and car-following model. It does not exchange messages or intentionally create gaps.
 - Merge success is completed merges divided by ramp vehicles admitted by the end of the observation window. Average merge delay covers completed merges, from the first merge request to the end of the lane change. Throughput counts exits per simulated minute. A hard-braking event begins when actual deceleration reaches 4.5 m/s².
 
