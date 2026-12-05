@@ -1,0 +1,161 @@
+.scenario-picker {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  font-size: .78rem;
+  font-weight: 600;
+}
+
+.scenario-picker select,
+.highway-workspace select,
+.highway-workspace input,
+.highway-workspace button {
+  font: inherit;
+}
+
+.scenario-picker select,
+.highway-workspace select,
+.highway-workspace input:not([type='checkbox']),
+.highway-workspace button {
+  padding: .5rem .65rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #fff;
+  color: #0f172a;
+}
+
+.highway-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(265px, 345px);
+  align-content: start;
+  gap: .85rem;
+  padding: 1rem;
+  overflow: auto;
+  font-size: .86rem;
+}
+
+.highway-card {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.highway-card h2 {
+  color: #0f172a;
+  font-size: 1.05rem;
+}
+
+.highway-card p {
+  margin-top: .27rem;
+  color: #475569;
+  font-size: .8rem;
+}
+
+.highway-card-header,
+.highway-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .7rem;
+}
+
+.highway-map {
+  display: block;
+  width: 100%;
+  margin-top: .8rem;
+  background: #f1f5f9;
+  border-radius: 12px;
+}
+
+.highway-mode {
+  white-space: nowrap;
+  border-radius: 99px;
+  padding: .3rem .65rem;
+  background: #dbeafe;
+  color: #1e40af;
+  font-weight: 700;
+}
+
+.highway-legend,
+.highway-legend span {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+}
+
+.highway-legend {
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  margin-top: .7rem;
+  color: #475569;
+}
+
+.highway-legend i {
+  width: .65rem;
+  height: .65rem;
+  border-radius: 3px;
+}
+
+.legend-mainline { background: #60a5fa; }
+.legend-ramp { background: #fbbf24; }
+.legend-grant { background: #34d399; }
+
+.highway-controls,
+.highway-form {
+  display: flex;
+  flex-direction: column;
+  gap: .7rem;
+}
+
+.highway-controls .highway-inline { align-items: end; }
+
+.highway-controls label {
+  display: grid;
+  gap: .25rem;
+  min-width: 0;
+  font-size: .8rem;
+  font-weight: 650;
+}
+
+.highway-controls input[type='number'] { width: 100%; }
+.highway-controls .highway-checkbox { display: flex; align-items: center; gap: .4rem; }
+.highway-workspace button { cursor: pointer; font-weight: 650; }
+.highway-workspace button:hover { border-color: #2563eb; }
+.highway-workspace button:disabled { opacity: .55; cursor: wait; }
+.highway-workspace .highway-primary { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+.highway-workspace .highway-error { color: #991b1b; }
+
+.highway-metrics {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: .7rem;
+}
+
+.highway-metrics div { display: grid; gap: .3rem; }
+.highway-metrics span { font-size: .77rem; color: #475569; }
+.highway-metrics strong { font-size: 1.2rem; color: #0f172a; font-variant-numeric: tabular-nums; }
+.highway-results { align-self: start; }
+.highway-table { width: 100%; border-collapse: collapse; margin-top: .75rem; text-align: left; }
+.highway-table caption { text-align: left; margin-bottom: .4rem; color: #475569; }
+.highway-table th, .highway-table td { padding: .4rem .3rem; border-bottom: 1px solid #e2e8f0; }
+.highway-table tbody th { font-weight: 500; }
+.highway-events, .highway-requests { list-style: none; display: grid; gap: .3rem; margin-top: .65rem; }
+.highway-requests { max-height: 100px; overflow: auto; }
+.highway-requests li { color: #1e40af; background: #eff6ff; border-radius: 4px; padding: .2rem .36rem; }
+.highway-events li { display: flex; gap: .65rem; }
+.highway-events time { min-width: 3.8rem; font-variant-numeric: tabular-nums; color: #475569; }
+
+@media (max-width: 810px) {
+  .highway-workspace { grid-template-columns: minmax(0, 1fr); }
+  .highway-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .app-header:has(.scenario-picker) { height: auto; flex-wrap: wrap; padding: .65rem; gap: .4rem; }
+  .app-header:has(.scenario-picker) .app-meta-group { flex-wrap: wrap; gap: .55rem; }
+}
+
+@media (max-width: 450px) {
+  .highway-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .highway-card-header { flex-wrap: wrap; }
+}

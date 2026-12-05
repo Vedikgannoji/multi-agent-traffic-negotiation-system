@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import './App.css';
 import TrafficSimulation from './components/TrafficSimulation';
 import ControlPanel from './components/ControlPanel';
+import HighwayDashboard from './components/HighwayDashboard';
 import { LineChart, BarChart, ProgressRing } from './components/Charts';
 
 const API_URL = 'http://localhost:8000';
@@ -22,7 +23,7 @@ export default function App() {
   const fetchState = useCallback(async () => {
     const requestId = ++requestIdRef.current;
     try {
-      const res = await fetch(`${API_URL}/simulation/state`);
+      const res = await fetch(`${API_URL}/dashboard/state`);
       if (!res.ok) throw new Error('API error');
       const data = await res.json();
       if (requestId !== requestIdRef.current) return;
@@ -31,10 +32,11 @@ export default function App() {
       setSimulationState(data);
       setIsConnected(true);
 
-      if (previous && (previous.run_id !== data.run_id || previous.sim_time > data.sim_time)) {
+      if (previous && (previous.scenario !== data.scenario || previous.run_id !== data.run_id || previous.sim_time > data.sim_time)) {
         lastSampleRef.current = null;
         setHistory([]);
       }
+      if (data.scenario === 'highway') return;
       const sample = lastSampleRef.current;
       const elapsed = sample ? data.sim_time - sample.sim_time : 0;
       if (sample && data.timestamp - sample.timestamp < 1) return;
@@ -73,6 +75,7 @@ export default function App() {
   }, [isConnected, fetchState]);
 
   const control = simulationState?.control || null;
+  const isHighway = simulationState?.scenario === 'highway';
   const controlMode = control?.control_mode || 'assisted';
   const currentTab = controlMode === 'pure_v2v' || ['traffic', 'safety'].includes(selectedTab)
     ? selectedTab : 'traffic';
@@ -137,13 +140,23 @@ export default function App() {
       {/* ─── Top Application Header ─── */}
       <header className="app-header">
         <div className="app-title-group">
-          <h1 className="app-title">Autonomous Multi-Agent Intersection Coordinator</h1>
-          <p className="app-subtitle">Cooperative Research & Observability Platform</p>
+          <h1 className="app-title">Multi-Agent Traffic Coordinator</h1>
+
         </div>
         <div className="app-meta-group">
-          <span className={`app-mode-badge ${controlMode === 'pure_v2v' ? 'app-mode-badge--v2v' : ''}`}>
-            {controlMode === 'pure_v2v' ? 'Pure V2V Experimental Mode' : 'Reservation Assisted Mode'}
-          </span>
+          <label className="scenario-picker">
+            <span>Scenario</span>
+            <select value={isHighway ? 'highway' : 'intersection'}
+              onChange={event => handleControlAction('/control/scenario', 'POST', { scenario: event.target.value })}>
+              <option value="intersection">Smart Intersection</option>
+              <option value="highway">Highway</option>
+            </select>
+          </label>
+          {!isHighway && (
+            <span className={`app-mode-badge ${controlMode === 'pure_v2v' ? 'app-mode-badge--v2v' : ''}`}>
+              {controlMode === 'pure_v2v' ? 'Pure V2V Experimental Mode' : 'Reservation Assisted Mode'}
+            </span>
+          )}
           <div className="app-status">
             <span className={`status-dot ${isConnected ? 'connected' : 'disconnected'}`} />
             <span>{isConnected ? 'Sim Connected' : 'Sim Offline'}</span>
@@ -152,6 +165,10 @@ export default function App() {
       </header>
 
       {/* ─── Main Content Workspace ─── */}
+      {isHighway ? (
+        <HighwayDashboard state={simulationState} onAction={handleControlAction}
+          error={controlError} apiUrl={API_URL} />
+      ) : (
       <main className="app-main">
         {/* Center Row: Canvas (Left) & Input Controls (Right) */}
         <div className="app-center">
@@ -547,6 +564,7 @@ export default function App() {
           </div>
         </div>
       </main>
+      )}
     </div>
   );
 }
