@@ -72,6 +72,83 @@ def _p95(values):
     return round(sorted(values)[math.ceil(0.95 * len(values)) - 1], 2)
 
 
+def intersection_observation(manager, waits_by_id, pending_waits):
+    """Build the same normalized features for seeded and live traffic."""
+    intersection = manager.intersection
+    lanes = {direction: [] for direction in DIRECTIONS}
+    protected = set()
+    for vehicle in manager.vehicles:
+        direction = vehicle.route.source
+        distance = intersection.get_distance_to_stop_line(vehicle)
+        if distance >= 0 and vehicle.state != VehicleState.COLLIDED:
+            lanes[direction].append((distance, vehicle))
+        elif distance < 0 and not intersection.is_clear_for_admission(vehicle):
+            protected.add(direction)
+
+    priority = manager.priority_vehicle
+    reservations = manager.negotiation_engine.confirmed_reservations
+
+    observation = []
+    for direction, incoming in lanes.items():
+        pending = pending_waits.get(direction, ())
+        distance, leader = min(incoming, default=(250.0, None), key=lambda item: item[0])
+        waits = list(pending)
+        waits.extend(waits_by_id.get(v.vehicle_id, 0.0) for _, v in incoming)
+        observation.extend((
+            min((len(incoming) + len(pending)) / 20, 1.0),
+            min((sum(v.current_speed < 0.5 for _, v in incoming) + len(pending)) / 20, 1.0),
+            min(max(waits, default=0.0) / 60, 1.0),
+            min(distance / 250, 1.0),
+            leader.current_speed / leader.max_speed if leader else 0.0,
+            leader.desired_speed / leader.max_speed if leader else 0.0,
+            float(direction in protected),
+            float(any(v.vehicle_id in reservations for _, v in incoming)),
+            float(priority is not None and priority.route.source == direction),
+            *(float(leader is not None and leader.route.turn_type == turn) for turn in TurnType.all()),
+        ))
+    return tuple(observation)
+
+
+def intersection_action_mask(manager, options):
+    return tuple(
+        all(lane in options for lane in lanes) and (
+            len(lanes) < 2 or not manager.intersection.paths_conflict(
+                options[lanes[0]].route, options[lanes[1]].route,
+            )
+        ) for lanes in ACTIONS
+    )
+
+
+class LiveIntersectionPolicy:
+    """Run inference on the same physics and decision cadence used in training."""
+
+    def __init__(self, policy):
+        self.policy = policy
+        self.remainder = 0.0
+        self.tick = 0
+        self._ids = ()
+        self._waits = {}
+
+    def advance(self, manager, elapsed):
+        self.remainder += elapsed
+        steps = int((self.remainder + 1e-9) / DT)
+        self.remainder -= steps * DT
+        for _ in range(steps):
+            if self.tick % DECISION_TICKS == 0:
+                options = manager.admission_options()
+                mask = intersection_action_mask(manager, options)
+                observation = intersection_observation(manager, self._waits, {})
+                action = self.policy.action(observation, mask)
+                self._ids = tuple(options[lane].vehicle_id for lane in ACTIONS[action])
+            manager.update(DT, admit_ids=self._ids)
+            self.tick += 1
+            self._waits = {
+                v.vehicle_id: self._waits.get(v.vehicle_id, 0.0) + DT * (v.current_speed < 0.5)
+                for v in manager.vehicles if v.state != VehicleState.COLLIDED
+                and manager.intersection.get_distance_to_stop_line(v) >= 0
+            }
+
+
 class IntersectionEnv:
     """Choose any safe single/pair of leaders, or wait, every half second."""
 
@@ -121,56 +198,22 @@ class IntersectionEnv:
                 self._active[vehicle.vehicle_id] = trip
                 queue.popleft()
 
-    def _valid_action(self, lanes, options):
-        if any(lane not in options for lane in lanes):
-            return False
-        return len(lanes) < 2 or not self.manager.intersection.paths_conflict(
-            options[lanes[0]].route, options[lanes[1]].route,
-        )
-
     def action_masks(self) -> tuple[bool, ...]:
         if self.controller != "external":
             raise ValueError("Action masks are available for external control")
         options = {} if self._done else self.manager.admission_options()
-        return tuple(self._valid_action(lanes, options) for lanes in ACTIONS)
+        return intersection_action_mask(self.manager, options)
 
     def _observe(self):
-        intersection = self.manager.intersection
-        lanes = {direction: [] for direction in DIRECTIONS}
-        protected = set()
-        for vehicle in self.manager.vehicles:
-            direction = vehicle.route.source
-            distance = intersection.get_distance_to_stop_line(vehicle)
-            if distance >= 0 and vehicle.state != VehicleState.COLLIDED:
-                lanes[direction].append((distance, vehicle))
-            elif distance < 0 and not intersection.is_clear_for_admission(vehicle):
-                protected.add(direction)
-
         info = {"time_seconds": self.tick * DT}
         if self.controller == "external":
             info["action_mask"] = self.action_masks()
-        priority = self.manager.priority_vehicle
-        reservations = self.manager.negotiation_engine.confirmed_reservations
-
-        observation = []
-        for direction, incoming in lanes.items():
-            pending = self._pending[direction]
-            distance, leader = min(incoming, default=(250.0, None), key=lambda item: item[0])
-            waits = [trip.wait_seconds for trip in pending]
-            waits.extend(self._active[v.vehicle_id].wait_seconds for _, v in incoming if v.vehicle_id in self._active)
-            observation.extend((
-                min((len(incoming) + len(pending)) / 20, 1.0),
-                min((sum(v.current_speed < 0.5 for _, v in incoming) + len(pending)) / 20, 1.0),
-                min(max(waits, default=0.0) / 60, 1.0),
-                min(distance / 250, 1.0),
-                leader.current_speed / leader.max_speed if leader else 0.0,
-                leader.desired_speed / leader.max_speed if leader else 0.0,
-                float(direction in protected),
-                float(any(v.vehicle_id in reservations for _, v in incoming)),
-                float(priority is not None and priority.route.source == direction),
-                *(float(leader is not None and leader.route.turn_type == turn) for turn in TurnType.all()),
-            ))
-        return tuple(observation), info
+        observation = intersection_observation(
+            self.manager,
+            {vid: trip.wait_seconds for vid, trip in self._active.items()},
+            {direction: [trip.wait_seconds for trip in queue] for direction, queue in self._pending.items()},
+        )
+        return observation, info
 
     def step(self, action: int):
         if self.controller != "external":
@@ -185,7 +228,7 @@ class IntersectionEnv:
             raise ValueError("Action must be a valid action index")
         options = self.manager.admission_options()
         lanes = ACTIONS[action]
-        if not self._valid_action(lanes, options):
+        if not intersection_action_mask(self.manager, options)[action]:
             raise ValueError(f"Action {action} is masked")
         ids = tuple(options[lane].vehicle_id for lane in lanes)
         reward = self._advance(ids)
