@@ -9,6 +9,83 @@ from simulation.fourway_traffic_manager import FourWayTrafficManager
 from simulation.vehicle import VehicleState
 
 
+def test_v2v_links_include_delivered_status_between_compatible_lanes():
+    manager = FourWayTrafficManager(FourWayIntersection())
+    manager.set_control_mode("pure_v2v")
+    north = manager.spawn_vehicle("north", "south", 15)
+    south = manager.spawn_vehicle("south", "north", 15)
+    far = manager.spawn_vehicle("east", "west", 15)
+    north.position = 250
+    south.position = 250
+    manager.update(0.2)
+
+    links = manager.get_v2v_links()
+    assert {(link["sender_id"], link["receiver_id"], link["type"]) for link in links} == {
+        (north.vehicle_id, south.vehicle_id, "STATUS"),
+        (south.vehicle_id, north.vehicle_id, "STATUS"),
+    }
+    assert len(links) == 2
+    assert not far.message_inbox
+    assert not manager.negotiation_engine.yield_locks
+
+    north.position = 500
+    south.position = 0
+    manager.update(0.9)
+    assert manager.get_v2v_links() == []
+
+
+def test_reservation_arbiter_grants_crossings_without_v2v_and_clears_links_on_mode_change():
+    manager = FourWayTrafficManager(FourWayIntersection())
+    north = manager.spawn_vehicle("north", "south", 15)
+    east = manager.spawn_vehicle("east", "west", 15)
+    for vehicle in (north, east):
+        vehicle.position = manager.intersection.get_stop_position(vehicle.route.source)
+
+    manager.update(0.4)
+    assert manager.intersection.total_reservations > 0
+    assert not manager.negotiation_engine.yield_locks
+    assert manager.get_v2v_stats()["total_messages_sent"] == 0
+    assert manager.get_v2v_stats()["total_messages_received"] == 0
+    assert manager.get_v2v_links() == []
+
+    manager.set_control_mode("pure_v2v")
+    manager.update(0.2)
+    assert manager.get_v2v_links()
+    manager.set_control_mode("assisted")
+    before = manager.get_v2v_stats()
+    manager.update(0.2)
+    after = manager.get_v2v_stats()
+    for counter in ("total_messages_sent", "total_messages_received"):
+        assert after[counter] == before[counter] > 0
+    assert after["messages_per_second"] == 0
+    assert after["average_neighbors_per_vehicle"] == 0
+    assert not manager.get_v2v_links()
+    manager.set_control_mode("pure_v2v")
+    assert not manager.get_v2v_links()
+    assert manager.total_collisions == 0
+
+
+def test_v2v_links_show_each_delivered_negotiation_message_type():
+    manager = FourWayTrafficManager(FourWayIntersection())
+    manager.set_control_mode("pure_v2v")
+    north = manager.spawn_vehicle("north", "south", 15)
+    east = manager.spawn_vehicle("east", "west", 15)
+    # First status exchange happens as both vehicles start outside negotiation range.
+    north.position = 352
+    east.position = 148
+    manager.update(0.2)
+    north.position = 330
+    east.position = 170
+    manager.update(0.15)
+
+    links = manager.get_v2v_links()
+    assert {link["type"] for link in links} == {"STATUS", "INTENT", "PRIORITY", "PROCEED", "YIELD"}
+    for receiver in (north, east):
+        for link in (link for link in links if link["receiver_id"] == receiver.vehicle_id):
+            assert any(message.message_type.value == link["type"] and message.timestamp == link["timestamp"]
+                       for message in receiver.message_inbox)
+
+
 @pytest.mark.parametrize("mode", ["assisted", "pure_v2v"])
 @pytest.mark.parametrize("source, opposite", [
     ("north", "south"), ("south", "north"), ("east", "west"), ("west", "east"),
@@ -35,18 +112,24 @@ def test_opposing_straight_path_can_enter_while_first_vehicle_is_crossing(mode, 
 
 
 @pytest.mark.parametrize("mode", ["assisted", "pure_v2v"])
-def test_opposing_through_vehicle_waits_for_conflicting_turn(mode):
+@pytest.mark.parametrize("source, intent, opposite", [("north", "west", "south"), ("east", "north", "west")])
+@pytest.mark.parametrize("vehicle_type", ["standard", "ambulance"])
+def test_opposing_lanes_run_in_parallel_with_turn_intent(mode, source, intent, opposite, vehicle_type):
     manager = FourWayTrafficManager(FourWayIntersection())
     manager.set_control_mode(mode)
-    turning = manager.spawn_vehicle("north", "west", 15)
-    through = manager.spawn_vehicle("south", "north", 15)
+    turning = manager.spawn_vehicle(source, intent, 15, vehicle_type=vehicle_type)
+    through = manager.spawn_vehicle(opposite, source, 15)
+    assert turning.route.conflicts_with(through.route)
     turning.position = 250
-    through.position = manager.intersection.get_stop_position("south")
+    through.position = manager.intersection.get_stop_position(opposite)
 
-    manager.update(0.05)
+    for _ in range(10):
+        manager.update(0.05)
+        assert not through.v2v_yield_locked
+        assert not manager.negotiation_engine.conflict_edges
 
     assert manager.intersection.is_in_intersection(turning)
-    assert manager.intersection.get_distance_to_stop_line(through) >= 0
+    assert manager.intersection.get_distance_to_stop_line(through) < 0
     assert manager.total_collisions == 0
 
 
