@@ -4,6 +4,7 @@ test_handover_safety.py - Headless stress test for corridor handover safety.
 
 import sys
 import os
+import random
 import time
 from pathlib import Path
 
@@ -31,6 +32,12 @@ def run_stress_test():
 
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     manager = FourWayTrafficManager(intersection, road_length=500.0)
+
+    # Guarantee one compatible pair per corridor before adding mixed traffic.
+    # Random turning demand alone may never put opposing through cars at the front together.
+    for direction in Direction.all():
+        vehicle = manager.spawn_vehicle(direction, Direction.opposite(direction), desired_speed=15)
+        vehicle.position = intersection.get_stop_position(direction)
 
     TARGET_VEHICLES = 20
     DT = 1.0 / 60.0  # 60 Hz
@@ -197,5 +204,6 @@ def run_stress_test():
 
 
 if __name__ == "__main__":
+    random.seed(42)
     success = run_stress_test()
     sys.exit(0 if success else 1)
