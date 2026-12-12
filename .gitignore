@@ -9,3 +9,4 @@ __pycache__/
 /collision_diagnostics.txt
 /deadlock_audit_log.txt
 /switch_log.txt
+/artifacts/rl/
