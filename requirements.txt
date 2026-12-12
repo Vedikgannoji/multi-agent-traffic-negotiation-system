@@ -9,9 +9,6 @@ uvicorn==0.24.0
 pydantic==2.5.0
 pydantic-core==2.14.1
 
-# Geometry and Spatial Operations
-shapely==2.0.2
-
 # Learned policy inference and training
 -r requirements-rl.txt
 
