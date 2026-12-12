@@ -124,6 +124,7 @@ def test_traffic_manager_integration():
     """Verify awareness metric updates and statistics aggregation inside FourWayTrafficManager."""
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     manager = FourWayTrafficManager(intersection, road_length=500.0)
+    manager.set_control_mode("pure_v2v")
     
     # Reset stats
     manager.total_messages_sent = 0
@@ -191,6 +192,7 @@ def test_backend_api_integration():
     # Get simulation state
     state = get_simulation_state()
     assert "v2v" in state
+    assert state["v2v_links"] == []
     v2v = state["v2v"]
     assert "total_messages_sent" in v2v
     assert "total_messages_received" in v2v
