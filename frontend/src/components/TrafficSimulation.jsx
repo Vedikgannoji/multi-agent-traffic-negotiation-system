@@ -7,20 +7,33 @@ import './TrafficSimulation.css';
 const headings = { north: 90, south: -90, east: 180, west: 0 };
 const laneExits = { north: 'south', south: 'north', east: 'west', west: 'east' };
 const messageStyles = {
-  STATUS: { color: roadTheme.vehicle, offset: 1.5 },
-  INTENT: { color: v2vColors.intent, offset: 3.5 },
-  PRIORITY: { color: v2vColors.priority, offset: 5.5 },
-  YIELD: { color: v2vColors.yield, offset: 7.5 },
-  PROCEED: { color: v2vColors.grant, offset: 9.5 },
-  HELLO: { color: '#67e8f9', offset: 11.5 },
-  GRANT: { color: v2vColors.grant, offset: 13.5 },
+  STATUS: { color: roadTheme.vehicle, label: 'Routine status' },
+  NEGOTIATING: { color: v2vColors.intent, label: 'Negotiating' },
+  YIELD: { color: v2vColors.yield, label: 'Yielding' },
+  PROCEED: { color: v2vColors.grant, label: 'Proceeding' },
+  WAITING: { color: '#94a3b8', label: 'Waiting' },
+  PRIORITY: { color: v2vColors.priority, label: 'Priority' },
 };
+const packetOffsets = { STATUS: 1.5, INTENT: 3.5, PRIORITY: 5.5, YIELD: 7.5, PROCEED: 9.5, HELLO: 11.5, GRANT: 13.5 };
+
+function messageState(link) {
+  if (link.type === 'INTENT') return 'NEGOTIATING';
+  if (link.type === 'GRANT') return 'PROCEED';
+  if (link.type !== 'STATUS') return Object.hasOwn(messageStyles, link.type) ? link.type : 'STATUS';
+
+  const { sender_state: state, negotiation_outcome: outcome, reservation_state: reservation } = link;
+  if (state === 'yielding' || outcome === 'YIELD') return 'YIELD';
+  if (state === 'crossing' || outcome === 'PROCEED' || reservation === 'CONFIRMED') return 'PROCEED';
+  if (state === 'negotiating') return 'NEGOTIATING';
+  if (state === 'waiting') return 'WAITING';
+  return 'STATUS';
+}
 
 export function IntersectionMessageLegend() {
-  return <div className="highway-legend" aria-label="V2V message colors">
+  return <div className="highway-legend" aria-label="V2V arrow colors">
     <strong>V2V arrows</strong>
-    {Object.entries(messageStyles).map(([type, { color }]) => (
-      <span key={type}><i style={{ backgroundColor: color }} />{type[0] + type.slice(1).toLowerCase()}</span>
+    {Object.entries(messageStyles).map(([kind, { color, label }]) => (
+      <span key={kind}><i style={{ backgroundColor: color }} />{label}</span>
     ))}
   </div>;
 }
@@ -28,12 +41,13 @@ export function IntersectionMessageLegend() {
 function MessageArrow({ link, points }) {
   const from = points.get(link.sender_id);
   const to = points.get(link.receiver_id);
-  const style = messageStyles[link.type];
-  if (!from || !to || !style) return null;
+  if (!from || !to) return null;
+  const kind = messageState(link);
+  const { color, label } = messageStyles[kind];
 
-  return <V2VArrow namespace="intersection" kind={link.type} color={style.color}
-    from={from} to={to} inset={15} offset={style.offset}
-    title={`${link.type} · V${link.sender_id} → V${link.receiver_id} · ${link.timestamp.toFixed(2)} s`} />;
+  return <V2VArrow namespace="intersection" kind={kind} color={color}
+    from={from} to={to} inset={15} offset={packetOffsets[link.type] ?? packetOffsets.STATUS}
+    title={`${label} · ${link.type} · V${link.sender_id} → V${link.receiver_id} · ${link.timestamp.toFixed(2)} s`} />;
 }
 
 function point(vehicle, cx, cy) {
