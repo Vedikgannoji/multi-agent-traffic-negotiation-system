@@ -93,6 +93,7 @@ def test_traffic_manager_intent_aggregation():
     """Verify that FourWayTrafficManager correctly aggregates nearby intent counts and serializes them."""
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     manager = FourWayTrafficManager(intersection, road_length=500.0)
+    manager.set_control_mode("pure_v2v")
     
     # Spawn 4 vehicles on different approaches to avoid overlap collisions
     v1 = manager.spawn_vehicle(source="north", destination="south")
