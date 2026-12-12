@@ -27,6 +27,9 @@ RADIO_RANGE = 110.0
 EMERGENCY_BEACON_INTERVAL = 0.5
 MERGE_HOLD_POSITION = RAMP_STOP - 16.0
 MERGE_HOLD_DELAY = 3.0
+MERGE_POLICY_TICKS = 10
+MERGE_HOLD_DELAYS = (MERGE_HOLD_DELAY, 2.0, 4.0)
+NO_GAP_DECISION = ((0.0,) * 9, (True, False, False))
 MERGE_REAR_HEADWAY = 0.75
 MERGE_FOLLOW_HEADWAY = 1.05
 MERGE_FOLLOW_BUFFER = 3.0
@@ -128,7 +131,9 @@ class HighwayVehicle(VehicleAgent):
 class HighwaySimulation:
     """Run a one-way highway with a finite ramp and a common safety policy."""
 
-    def __init__(self, seed=42, density="steady", v2v_enabled=True):
+    def __init__(self, seed=42, density="steady", v2v_enabled=True, *, policy=None):
+        if policy is not None and not v2v_enabled:
+            raise ValueError("Learned merge cooperation requires V2V")
         self.seed = seed
         self.run_id = 0
         self.density = density
@@ -149,6 +154,10 @@ class HighwaySimulation:
         self._queues = {lane: deque() for lane in LANES}
         self._collision_pairs = set()
         self._next_id = 1
+        self.policy = policy
+        self.merge_action = 0
+        self._policy_tick = 0
+        self._offer_context = NO_GAP_DECISION
         self.metrics = dict(
             ramp_arrivals=0, merges=0, merge_delay_sum=0.0, exited=0,
             hard_brakes=0, collisions=0, lane_changes=0, overtakes=0,
@@ -165,6 +174,10 @@ class HighwaySimulation:
             self.step()
 
     def step(self, *, arrivals=True):
+        if self.policy is not None and self._policy_tick % MERGE_POLICY_TICKS == 0:
+            self.merge_action = self.policy.action(*self._offer_context)
+        self._policy_tick += 1
+        self._offer_context = NO_GAP_DECISION
         self.sim_time += STEP
         if arrivals:
             self._feed_traffic()
@@ -426,13 +439,35 @@ class HighwaySimulation:
                    for msg in intents):
             return {}
         room = max(0.0, MERGE_HOLD_POSITION - receiver.position)
+        elapsed = self.sim_time - request.vehicle.merge_since
+        approach_speed = math.sqrt(2 * APPROACH_DECELERATION * room)
         # Keep mainline traffic rolling while a normal gap is likely. A
         # persistent ramp request can ask one follower to hold briefly.
-        should_hold = (
-            request.priority_for is not None
-            or self.sim_time - request.vehicle.merge_since >= MERGE_HOLD_DELAY
-        )
-        approach_speed = math.sqrt(2 * APPROACH_DECELERATION * room)
+        delay = MERGE_HOLD_DELAY
+        emergency = request.priority_for is not None or bool(self.emergency_yields)
+        if (not emergency and approach_speed < 8.0 and 2.0 <= elapsed < 4.0
+                and not any(v.is_emergency and abs(v.position - receiver.position) <= RADIO_RANGE
+                            for v in self.vehicles)):
+            # Avoid changing timing around a fast receiver or creating an
+            # unexpected speed change in front of a close mainline follower.
+            close_follower = any("right" in v.occupied_lanes and 0 < receiver.position - v.position < 35
+                                 for v in self.vehicles)
+            mask = (True, elapsed < MERGE_HOLD_DELAY and receiver.speed <= 6.0,
+                    elapsed >= MERGE_HOLD_DELAY and not close_follower)
+            vehicle = request.vehicle
+            observation = (
+                min(elapsed / 5, 1.0), min(room / 20, 1.0),
+                vehicle.speed / vehicle.max_speed, receiver.speed / receiver.max_speed,
+                min(max(0.0, RAMP_STAGE_STOP - vehicle.position) / 100, 1.0),
+                min(len(self._queues["ramp"]) / 8, 1.0),
+                min(len(self._queues["right"]) / 8, 1.0),
+                min(sum(v.lane == "ramp" for v in self.vehicles) / 8, 1.0),
+                min(abs(receiver.position - vehicle.position) / RADIO_RANGE, 1.0),
+            )
+            self._offer_context = (observation, mask)
+            if mask[self.merge_action]:
+                delay = MERGE_HOLD_DELAYS[self.merge_action]
+        should_hold = request.priority_for is not None or elapsed >= delay
         target_speed = approach_speed if should_hold else max(8.0, approach_speed)
         if target_speed >= receiver.desired_speed:
             return {}
@@ -723,7 +758,8 @@ class HighwaySimulation:
             "geometry": {"length": ROAD_END, "ramp_path": RAMP_PATH, "lane_centers": LANE_CENTERS,
                          "wait_line": WAIT_LINE, "merge_end": MERGE_END, "vehicle_length": VEHICLE_LENGTH},
             "control": {"paused": self.paused, "speed": self.speed, "seed": self.seed,
-                        "density": self.density, "v2v_enabled": self.v2v_enabled},
+                        "density": self.density, "v2v_enabled": self.v2v_enabled,
+                        "learned_merge": self.policy is not None},
             "metrics": self.get_metrics(),
             "events": list(self.events),
             "links": links,
