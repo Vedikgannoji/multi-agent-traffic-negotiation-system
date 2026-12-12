@@ -130,6 +130,7 @@ class HighwaySimulation:
 
     def __init__(self, seed=42, density="steady", v2v_enabled=True):
         self.seed = seed
+        self.run_id = 0
         self.density = density
         self.v2v_enabled = v2v_enabled
         self.paused = False
@@ -717,6 +718,7 @@ class HighwaySimulation:
                      if other_id in active and ev.vehicle_id in active)
         return {
             "scenario": "highway",
+            "run_id": self.run_id,
             "sim_time": round(self.sim_time, 2),
             "geometry": {"length": ROAD_END, "ramp_path": RAMP_PATH, "lane_centers": LANE_CENTERS,
                          "wait_line": WAIT_LINE, "merge_end": MERGE_END, "vehicle_length": VEHICLE_LENGTH},
