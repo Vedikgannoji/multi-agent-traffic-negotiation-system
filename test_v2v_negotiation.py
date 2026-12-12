@@ -256,6 +256,7 @@ def test_zero_collisions_with_negotiation():
     """Run full simulation for 500 ticks and verify zero collisions."""
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     manager = FourWayTrafficManager(intersection, road_length=500.0)
+    manager.set_control_mode("pure_v2v")
 
     # Spawn initial vehicles
     for direction in ["north", "south", "east", "west"]:
@@ -285,6 +286,7 @@ def test_existing_v2v_features_preserved():
     """Verify awareness and intent sharing still function with negotiation active."""
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     manager = FourWayTrafficManager(intersection, road_length=500.0)
+    manager.set_control_mode("pure_v2v")
 
     v1 = manager.spawn_vehicle(source="north", destination="south")
     v1.position = 310.0
@@ -320,6 +322,7 @@ def test_negotiation_engine_integration_stats():
     """Verify negotiation stats flow through the traffic manager's get_v2v_stats."""
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     manager = FourWayTrafficManager(intersection, road_length=500.0)
+    manager.set_control_mode("pure_v2v")
 
     # Spawn cross-corridor vehicles near the intersection
     v1 = manager.spawn_vehicle(source="north", destination="south")
