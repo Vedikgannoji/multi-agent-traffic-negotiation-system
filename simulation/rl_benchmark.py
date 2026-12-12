@@ -83,6 +83,8 @@ def main():
             parser.error("Choose evaluation seeds outside the reserved training range (10000–999999)")
         try:
             policy = MaskedPolicy.load(args.model)
+            if policy.scenario != "intersection":
+                raise ValueError("Use the Highway benchmark for Highway checkpoints")
         except (OSError, ValueError, KeyError) as error:
             parser.error(f"Cannot read PPO checkpoint: {error}")
     results = [
