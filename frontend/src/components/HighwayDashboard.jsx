@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import RoadVehicle from './RoadVehicle';
-import { roadTheme } from './roadTheme';
+import { roadTheme, v2vColors } from './roadTheme';
+import V2VArrow, { V2VArrowMarkers } from './V2VArrow';
 import { ThroughputChart } from './Charts';
 import './HighwayDashboard.css';
 
@@ -45,10 +46,10 @@ function useMovingVehicles(vehicles, paused) {
 }
 
 const linkStyles = {
-  intent: { color: '#fbbf24', label: 'Intent' },
-  grant: { color: '#6ee7b7', label: 'Grant' },
-  yield: { color: '#c4b5fd', label: 'Yield' },
-  priority: { color: '#fda4af', label: 'Emergency priority' },
+  intent: { color: v2vColors.intent, label: 'Intent' },
+  grant: { color: v2vColors.grant, label: 'Grant' },
+  yield: { color: v2vColors.yield, label: 'Yield' },
+  priority: { color: v2vColors.priority, label: 'Emergency priority' },
 };
 
 function RoadMap({ geometry, vehicles, requests, links, paused }) {
@@ -94,14 +95,7 @@ function RoadMap({ geometry, vehicles, requests, links, paused }) {
         <text x={x(waitLine - 24)} y={ramp + 28}>WAIT LINE</text>
         <text x={x(mergeEnd + 9)} y={right + 30}>MERGE ZONE</text>
       </g>
-      <defs>
-        {Object.entries(linkStyles).map(([kind, style]) => (
-          <marker key={kind} id={`highway-arrow-${kind}`} viewBox="0 0 8 8" refX="8" refY="4"
-            markerWidth="4" markerHeight="4" orient="auto">
-            <path d="M 0 0 L 8 4 L 0 8 Z" fill={style.color} />
-          </marker>
-        ))}
-      </defs>
+      <V2VArrowMarkers namespace="highway" styles={linkStyles} />
       {priorityLinks.map(link => {
         const from = positions.get(link.from);
         const to = positions.get(link.to);
@@ -109,15 +103,9 @@ function RoadMap({ geometry, vehicles, requests, links, paused }) {
         if (!from || !to || drawnPairs.has(pair)) return null;
         drawnPairs.add(pair);
         const { color, label } = linkStyles[link.kind];
-        const distance = Math.hypot(to.x - from.x, to.y - from.y);
-        const inset = distance ? Math.min(4 / distance, 0.25) : 0;
         return (
-          <line key={pair} x1={from.x} y1={from.y}
-            x2={to.x + (from.x - to.x) * inset} y2={to.y + (from.y - to.y) * inset}
-            stroke={color} strokeWidth="1.4" strokeDasharray="4 3" opacity=".9"
-            markerEnd={`url(#highway-arrow-${link.kind})`}>
-            <title>{`${label}: V${link.from} → V${link.to}`}</title>
-          </line>
+          <V2VArrow key={pair} namespace="highway" kind={link.kind} color={color}
+            from={[from.x, from.y]} to={[to.x, to.y]} title={`${label}: V${link.from} → V${link.to}`} />
         );
       })}
       {frame.map(vehicle => {
