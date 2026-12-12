@@ -3,6 +3,7 @@ vehicle.py - Represents a single autonomous vehicle agent with state machine.
 Phase 1: Stateful autonomous agents without negotiation or RL.
 """
 
+import logging
 import sys
 from enum import Enum
 from pathlib import Path
@@ -12,6 +13,8 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
     from direction import Route
+
+logger = logging.getLogger(__name__)
 
 
 class AgentState(Enum):
@@ -186,20 +189,21 @@ class VehicleAgent:
 
         # Disallow: CROSSING -> NEGOTIATING
         if self.agent_state == AgentState.CROSSING and new_state == AgentState.NEGOTIATING:
-            print(f"[FSM-AUDIT] Denied illegal transition: CROSSING -> NEGOTIATING (Veh {self.vehicle_id})")
+            logger.debug("Denied illegal transition: CROSSING -> NEGOTIATING (vehicle %s)", self.vehicle_id)
             return
 
         # Disallow: CROSSING -> YIELDING
         if self.agent_state == AgentState.CROSSING and new_state == AgentState.YIELDING:
-            print(f"[FSM-AUDIT] Denied illegal transition: CROSSING -> YIELDING (Veh {self.vehicle_id})")
+            logger.debug("Denied illegal transition: CROSSING -> YIELDING (vehicle %s)", self.vehicle_id)
             return
 
 
-        print(f"[FSM-AUDIT] Veh {self.vehicle_id}: {self.agent_state.value.upper()} -> {new_state.value.upper()}")
+        logger.debug("Vehicle %s: %s -> %s", self.vehicle_id, self.agent_state.value, new_state.value)
         self.agent_state = new_state
 
     def update_agent_state(self, intersection_center_x: float, intersection_center_y: float,
-                          intersection_size: float, is_inside_intersection: bool, dt: float):
+                          intersection_size: float, is_inside_intersection: bool, dt: float,
+                          *, v2v_enabled: bool = True):
         """
         Update the agent state machine based on arbitration commands.
         """
@@ -264,7 +268,7 @@ class VehicleAgent:
         else:
             distance_to_center = abs(self.position - intersection_center_x)
 
-        if distance_to_center < self.NEGOTIATION_ZONE_DISTANCE:
+        if v2v_enabled and distance_to_center < self.NEGOTIATION_ZONE_DISTANCE:
             # Near intersection - use hysteresis to prevent oscillation
             if self.agent_state == AgentState.WAITING:
                 # Already waiting - need higher speed to exit waiting state
