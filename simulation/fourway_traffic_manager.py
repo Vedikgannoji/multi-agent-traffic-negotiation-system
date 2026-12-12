@@ -69,9 +69,11 @@ class FourWayTrafficManager:
     - Accurate crossing / safety metrics
     """
 
-    def __init__(self, intersection: FourWayIntersection, road_length: float = 500.0):
+    def __init__(self, intersection: FourWayIntersection, road_length: float = 500.0,
+                 *, report_collisions: bool = True):
         self.intersection = intersection
         self.road_length  = road_length
+        self.report_collisions = report_collisions
         self.vehicles: list[VehicleAgent] = []
         self._next_id = 1
         self.run_id = 0
@@ -176,32 +178,44 @@ class FourWayTrafficManager:
         intersection = self.intersection
         intersection.__init__(intersection.center_x, intersection.center_y, intersection.size)
         run_id = self.run_id + 1
-        self.__init__(intersection, self.road_length)
+        self.__init__(intersection, self.road_length, report_collisions=self.report_collisions)
         self.run_id = run_id
 
     def set_control_mode(self, mode: str):
         if mode == self.control_mode:
             return
         self.negotiation_engine.clear_control_state(self.vehicles, self._sim_time)
+        self.message_bus.clear_processed()
+        self.messages_per_second = 0.0
+        for vehicle in self.vehicles:
+            self.total_messages_sent += len(vehicle.message_outbox)
+            self.total_messages_received += len(vehicle.message_inbox)
+            vehicle.message_outbox.clear()
+            vehicle.message_inbox.clear()
+            vehicle.known_agents.clear()
+            vehicle.update_awareness()
         self.intersection.reset_control()
         self.control_mode = mode
 
-    def update(self, dt: float):
+    def admission_options(self):
+        """Read current safe lane leaders for the headless Pure V2V controller."""
+        if self.control_mode != "pure_v2v":
+            raise ValueError("External admissions require Pure V2V mode")
+        self._update_emergency_priority()
+        return self.negotiation_engine.admission_options(
+            self.vehicles, self.intersection, self.priority_vehicle,
+        )
+
+    def update(self, dt: float, *, admit_ids: tuple[int, ...] | None = None):
+        if admit_ids is not None and self.control_mode != "pure_v2v":
+            raise ValueError("External admissions require Pure V2V mode")
         # Bound the decision step as well as the motion step at high speed.
         steps = max(1, math.ceil(dt / (4.0 / 60.0)))
-        messages = sum(self._update_step(dt / steps) for _ in range(steps))
+        messages = sum(self._update_step(dt / steps, admit_ids) for _ in range(steps))
         if dt > 0:
             self.messages_per_second = 0.9 * self.messages_per_second + 0.1 * messages / dt
 
-    def _update_step(self, dt: float):
-        # Record previous agent states to detect transitions out of YIELDING
-        prev_states = {v.vehicle_id: v.agent_state for v in self.vehicles}
-
-        # Use a monotonically advancing simulation clock instead of wall time.
-        # This makes the arbiter deterministic and avoids timing-dependent races.
-        self._sim_time += dt
-        current_time = self._sim_time
-
+    def _exchange_v2v_messages(self, current_time, admit_ids):
         # ── V2V Communication Step ────────────────────────────────────────────
         # 1. Broadcasters: Each vehicle broadcasts its STATUS if interval is reached
         for vehicle in self.vehicles:
@@ -246,17 +260,16 @@ class FourWayTrafficManager:
         # Deliver negotiation traffic in a separate pass from periodic STATUS.
         status_count = len(self.message_bus.messages)
         self.message_bus.clear_processed()
-        self._update_emergency_priority()
 
         # 3.6. Negotiation Layer — cooperative decision making
-        #      Runs AFTER awareness (needs neighbor data) and BEFORE the
-        #      reservation arbiter, which remains authoritative in assisted mode.
+        #      Run after the vehicles have received status and updated awareness.
         self.negotiation_engine.evaluate(
             self.vehicles,
             self.intersection,
             message_bus=self.message_bus,
             current_time=current_time,
             priority_vehicle=self.priority_vehicle,
+            admit_ids=admit_ids,
         )
 
         # 4. Calculate Messages Per Second before clearing message bus
@@ -270,10 +283,25 @@ class FourWayTrafficManager:
         # 4.5 Clear message bus for the next tick
         self.message_bus.clear_processed()
 
+        return msgs_this_tick
+
+    def _update_step(self, dt: float, admit_ids=None):
+        # Record previous agent states to detect transitions out of YIELDING
+        prev_states = {v.vehicle_id: v.agent_state for v in self.vehicles}
+
+        # Use a monotonically advancing simulation clock instead of wall time.
+        # This makes the arbiter deterministic and avoids timing-dependent races.
+        self._sim_time += dt
+        current_time = self._sim_time
+
+        self._update_emergency_priority()
+        v2v_enabled = self.control_mode == "pure_v2v"
+        msgs_this_tick = self._exchange_v2v_messages(current_time, admit_ids) if v2v_enabled else 0
+
         # 1. Tick collision freeze timers
         self._tick_collision_timers(dt)
 
-        if self.control_mode == "pure_v2v":
+        if v2v_enabled:
             # ══════════════════════════════════════════════════════════════════
             # PURE V2V MODE — Negotiation outcomes are the SOLE authority
             # for intersection access. No grants, no phases.
@@ -356,7 +384,8 @@ class FourWayTrafficManager:
                     intersection_center_y=self.intersection.center_y,
                     intersection_size=self.intersection.size,
                     is_inside_intersection=is_inside,
-                    dt=dt
+                    dt=dt,
+                    v2v_enabled=v2v_enabled,
                 )
 
         # Advance lanes front to back. The admission check uses the position
@@ -676,13 +705,13 @@ class FourWayTrafficManager:
                             ""
                         ]
                         report_text = "\n".join(report_lines)
-                        print(report_text)
-                        
-                        try:
-                            with open(diag_file, "a") as f:
-                                f.write(report_text)
-                        except Exception as ex:
-                            print(f"[ERROR] Failed to write collision diagnostics: {ex}")
+                        if self.report_collisions:
+                            print(report_text)
+                            try:
+                                with open(diag_file, "a") as f:
+                                    f.write(report_text)
+                            except Exception as ex:
+                                print(f"[ERROR] Failed to write collision diagnostics: {ex}")
 
                         for v in (va, vb):
                             if not v.in_collision and not v.has_exited_intersection:
@@ -855,6 +884,31 @@ class FourWayTrafficManager:
                 if self.emergency_completed else None
             ),
         }
+
+    def get_v2v_links(self) -> list[dict]:
+        """Return the latest delivery per sender, receiver and message type."""
+        if self.control_mode != "pure_v2v":
+            return []
+        live = {v.agent_id: v for v in self.vehicles if v.state != VehicleState.COLLIDED}
+        cutoff = self._sim_time - 0.8
+        links = {}
+        for receiver in live.values():
+            for message in reversed(receiver.message_inbox):
+                if message.timestamp < cutoff:
+                    break
+                sender = live.get(message.sender_id)
+                if sender is None:
+                    continue
+                kind = message.message_type.value
+                key = (sender.vehicle_id, receiver.vehicle_id, kind)
+                if key not in links:
+                    links[key] = {
+                        "sender_id": sender.vehicle_id,
+                        "receiver_id": receiver.vehicle_id,
+                        "type": kind,
+                        "timestamp": message.timestamp,
+                    }
+        return list(links.values())
 
     def get_v2v_stats(self) -> dict:
         """Calculate and return aggregated V2V awareness metrics."""
