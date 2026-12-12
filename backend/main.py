@@ -218,6 +218,7 @@ def _intersection_snapshot():
         "v2v": v2v_stats,
         "active_negotiations": active_neg_list,
         "conflict_edges": conflict_edges,
+        "v2v_links": manager.get_v2v_links(),
         "v2v_log": v2v_log,
         "emergency": emergency,
         "sim_time": sim_time,
