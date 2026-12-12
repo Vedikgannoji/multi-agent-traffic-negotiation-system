@@ -12,5 +12,8 @@ pydantic-core==2.14.1
 # Geometry and Spatial Operations
 shapely==2.0.2
 
+# Learned policy inference and training
+-r requirements-rl.txt
+
 # Development and Testing (optional, but recommended)
 pytest==7.4.3
