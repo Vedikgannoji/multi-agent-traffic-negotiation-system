@@ -50,7 +50,6 @@ class VehicleAgent:
     MAX_ACCELERATION      = 2.5   # m/s²
     MAX_DECELERATION      = 4.0   # m/s²
     EMERGENCY_DECELERATION = 6.0  # m/s²
-    MIN_SPEED             = 0.0   # m/s
 
     # Intersection zone threshold for state transitions (meters from center)
     NEGOTIATION_ZONE_DISTANCE = 60.0  # Enter NEGOTIATING when within this distance
@@ -326,12 +325,6 @@ class VehicleAgent:
         if self.state == VehicleState.COLLIDED:
             return
         self.state = state
-
-    # Legacy compatibility methods
-    def move(self, dt: float = 1.0):       pass
-    def slow_down(self, t: float):         self.slow_to_speed(t)
-    def speed_up(self):                    self.accelerate_to_desired()
-    def update_physics(self, dt: float):   pass
 
     def get_2d_position(self, center_x: float = 250.0, center_y: float = 250.0, lane_offset: float = 12.0) -> tuple:
         """Calculate 2D coordinates (x, y) based on 1D position along direction."""
