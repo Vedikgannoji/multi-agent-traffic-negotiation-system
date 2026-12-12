@@ -135,30 +135,80 @@ class NegotiationEngine:
         self.total_negotiation_duration += current_time - record["start_time"]
         self.successful_negotiations += int(successful)
 
+    def admission_options(self, vehicles, intersection, priority_vehicle):
+        """Return lane leaders whose new reservations an external policy may request."""
+        by_id = {v.vehicle_id: v for v in vehicles}
+        committed, reserved, candidates, automatic = self._admission_state(
+            by_id, intersection, priority_vehicle, external=True,
+        )
+        blockers = committed | reserved
+        return {
+            vehicle.route.source: vehicle for vehicle in candidates
+            if vehicle is not automatic and vehicle.vehicle_id not in blockers
+            and self._blocking_vehicle(vehicle, blockers, priority_vehicle, automatic, intersection) is None
+        }
+
+    def _admission_state(self, by_id, intersection, priority_vehicle, *, external):
+        committed = {}
+        leaders = {}
+        for vid, vehicle in by_id.items():
+            distance = intersection.get_distance_to_stop_line(vehicle)
+            if distance < 0:
+                if not intersection.is_clear_for_admission(vehicle):
+                    committed[vid] = vehicle
+                continue
+            direction = vehicle.route.source
+            if direction not in leaders or distance < leaders[direction][0]:
+                leaders[direction] = (distance, vehicle)
+
+        reserved = {}
+        for vid in self.confirmed_reservations:
+            vehicle = by_id.get(vid)
+            if vehicle is None or vehicle.state == VehicleState.COLLIDED:
+                continue
+            if intersection.is_clear_for_admission(vehicle) or vid in intersection.granted_vehicle_ids:
+                continue
+            if (priority_vehicle is not None and vid not in committed
+                    and intersection.paths_conflict(vehicle.route, priority_vehicle.route)):
+                continue
+            reserved[vid] = vehicle
+
+        candidates = self._get_candidates((v for _, v in leaders.values()), intersection)
+        automatic = None
+        if external and priority_vehicle is not None:
+            automatic = next((v for v in candidates if v.route.source == priority_vehicle.route.source), None)
+        return committed, reserved, candidates, automatic
+
+    @staticmethod
+    def _blocking_vehicle(vehicle, blockers, priority_vehicle, automatic, intersection):
+        for other in blockers.values():
+            if intersection.paths_conflict(vehicle.route, other.route):
+                return other
+        for other in (priority_vehicle, automatic):
+            if other is not None and intersection.paths_conflict(vehicle.route, other.route):
+                return other
+        return None
+
     def evaluate(self, vehicles: list, intersection, message_bus=None,
-                 current_time: float = 0.0, priority_vehicle=None):
+                 current_time: float = 0.0, priority_vehicle=None, *, admit_ids=None):
         """Allocate conflict-free reservations to lane leaders.
 
         ETA is advisory. A conflicting approach stays blocked while a
         reservation owner is live or a vehicle occupies the protected segment.
+        When admit_ids is supplied, only those requests and automatic emergency
+        service can create new reservations.
         """
         by_id = {v.vehicle_id: v for v in vehicles}
         previous_locks = self.yield_locks.copy()
         self.yield_locks.clear()
         self.conflict_edges = []
 
-        committed = {
-            v.vehicle_id: v for v in vehicles
-            if intersection.get_distance_to_stop_line(v) < 0
-            and not intersection.is_clear_for_admission(v)
-        }
+        committed, reserved, candidates, automatic = self._admission_state(
+            by_id, intersection, priority_vehicle, external=admit_ids is not None,
+        )
+        blockers = committed | reserved
         for vid in list(self.confirmed_reservations):
-            vehicle = by_id.get(vid)
-            if (vehicle is None or vehicle.state == VehicleState.COLLIDED
-                    or intersection.is_clear_for_admission(vehicle)
-                    or vid in intersection.granted_vehicle_ids
-                    or (priority_vehicle is not None and vid not in committed
-                        and vehicle.route.conflicts_with(priority_vehicle.route))):
+            if vid not in reserved:
                 self.confirmed_reservations.pop(vid)
 
         for pair, session in list(self.active_negotiations.items()):
@@ -191,18 +241,6 @@ class NegotiationEngine:
                     previous_outcomes[vehicle.vehicle_id]
                 )
 
-        # Only the first vehicle in each incoming lane can request admission.
-        leaders = {}
-        for vehicle in vehicles:
-            distance = intersection.get_distance_to_stop_line(vehicle)
-            if distance >= 0:
-                direction = vehicle.route.source
-                if direction not in leaders or distance < intersection.get_distance_to_stop_line(leaders[direction]):
-                    leaders[direction] = vehicle
-        candidates = self._get_candidates(list(leaders.values()), intersection)
-        blockers = dict(committed)
-        blockers.update({vid: by_id[vid] for vid in self.confirmed_reservations})
-
         for vehicle in vehicles:
             if vehicle.state == VehicleState.COLLIDED or intersection.is_fully_clear(vehicle):
                 continue
@@ -223,7 +261,7 @@ class NegotiationEngine:
             vid = v.vehicle_id
             partners = [
                 other.vehicle_id for other in candidates
-                if other is not v and v.route.conflicts_with(other.route)
+                if other is not v and intersection.paths_conflict(v.route, other.route)
             ]
             v.conflict_group = sorted([vid, *partners])
             v.negotiating_with = sorted(partners)
@@ -231,12 +269,10 @@ class NegotiationEngine:
             if vid in blockers:
                 continue
 
-            blocker = next(
-                (other for other in blockers.values() if v.route.conflicts_with(other.route)),
-                None,
-            )
-            emergency_hold = priority_vehicle is not None and v.route.conflicts_with(priority_vehicle.route)
-            if blocker is None and not emergency_hold:
+            winner = self._blocking_vehicle(v, blockers, priority_vehicle, automatic, intersection)
+            if winner is None:
+                if admit_ids is not None and vid not in admit_ids and v is not automatic:
+                    continue
                 v.reservation_state = "CONFIRMED"
                 v.reservation_entry_time = v.estimated_entry_time
                 v.reservation_exit_time = v.estimated_exit_time
@@ -251,12 +287,11 @@ class NegotiationEngine:
                     v.negotiation_partner_id = str(partners[0])
                 continue
 
-            winner = blocker if blocker is not None else priority_vehicle
             winner_id = winner.vehicle_id
             v.negotiation_outcome = "YIELD"
             v.negotiation_partner_id = str(winner_id)
             v.reason_for_yield = (
-                "Emergency approach has priority" if blocker is None
+                "Emergency approach has priority" if winner_id not in blockers
                 else f"Conflicting reservation or occupancy for V{winner_id}"
             )
             v.v2v_yield_locked = True
@@ -312,7 +347,7 @@ class NegotiationEngine:
         self._add_log(f"Vehicle {yielder.vehicle_id} yielding to Vehicle {winner.vehicle_id}", current_time)
         self._add_log(f"Vehicle {winner.vehicle_id} cleared to proceed", current_time)
 
-    def _get_candidates(self, vehicles: list, intersection) -> list:
+    def _get_candidates(self, vehicles, intersection) -> list:
         """
         Return vehicles eligible for negotiation:
           - Within NEGOTIATION_RANGE of intersection center
@@ -368,7 +403,6 @@ class NegotiationEngine:
 
         Returns: list of (vehicle_a, vehicle_b) tuples.
         """
-        ns_dirs = {"north", "south"}
         conflicts = []
 
         n = len(candidates)
@@ -382,9 +416,7 @@ class NegotiationEngine:
                     continue
 
                 # Only cross-corridor pairs conflict
-                a_ns = va.route.source in ns_dirs
-                b_ns = vb.route.source in ns_dirs
-                if a_ns == b_ns:
+                if not intersection.paths_conflict(va.route, vb.route):
                     continue  # Same corridor — no conflict
 
                 # Distance check between the two vehicles
