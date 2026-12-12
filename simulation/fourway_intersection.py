@@ -179,6 +179,11 @@ class FourWayIntersection:
         """The rear has passed the box, with a three-metre buffer."""
         return self.is_fully_clear(vehicle, clearance=vehicle.LENGTH / 2 + 3.0)
 
+    @staticmethod
+    def paths_conflict(first: Route, second: Route) -> bool:
+        """Only perpendicular lanes intersect in the current straight-line physics."""
+        return (first.source in PHASE_DIRS[PHASE_NS]) != (second.source in PHASE_DIRS[PHASE_NS])
+
     def is_fully_clear(self, vehicle: Vehicle, clearance: float = CLEARANCE_DISTANCE) -> bool:
         d   = vehicle.route.source
         pos = vehicle.position
@@ -376,7 +381,7 @@ class FourWayIntersection:
         if priority_phase is not None:
             should_switch = priority_phase != self.current_phase
             for v in all_vehicles:
-                if (v.route.conflicts_with(self.priority_vehicle.route)
+                if (self.paths_conflict(v.route, self.priority_vehicle.route)
                         and v.vehicle_id in self.granted_vehicle_ids
                         and not self.is_committed_to_cross(v)):
                     self._revoke_grant(v.vehicle_id)
@@ -487,9 +492,9 @@ class FourWayIntersection:
                 continue
             if lead.vehicle_id in self.granted_vehicle_ids:
                 continue
-            if self.priority_vehicle is not None and lead.route.conflicts_with(self.priority_vehicle.route):
+            if self.priority_vehicle is not None and self.paths_conflict(lead.route, self.priority_vehicle.route):
                 continue
-            if any(v.route.source == d or lead.route.conflicts_with(v.route) for v in protected):
+            if any(v.route.source == d or self.paths_conflict(lead.route, v.route) for v in protected):
                 continue
 
             self.granted_vehicle_ids.add(lead.vehicle_id)
