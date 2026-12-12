@@ -60,11 +60,27 @@ Vehicles can coordinate actions through negotiation mechanisms that support:
 
 ## Intersection control
 
-- **Reservation Assisted** uses corridor phases, crossing grants, and a drain-and-clear handover. Opposing traffic can cross in parallel along compatible lanes.
+- **Reservation Assisted** uses intersection rules for corridor phases, crossing grants, and a drain-and-clear handover. Opposing traffic can cross in parallel along compatible lanes. V2V messaging is disabled in this mode.
 - **Pure V2V** uses the shared simulator negotiation engine to rank lane leaders by waiting time, distance, and queue position. A conflicting movement waits for physical clearance. Agents broadcast intent, ETA, priority, and crossing decisions over an in-memory message bus.
 - **Emergency priority** supports ambulances, fire trucks, and police vehicles in both modes. Priority activates when the emergency vehicle or the head of its queue nears the stop line. Already committed conflicts clear first, then the emergency approach is served. Priority ends once the rear of the emergency vehicle clears the intersection with a three-metre buffer. Dispatch an emergency vehicle using the **Vehicle type** selector and a direction button.
 
-The intersection uses a single lane per direction with axis-aligned motion. Destination and turn type are route metadata used by the conflict matrix. The live map visualizes those lanes, the actual stop positions, and V2V conflicts.
+The intersection uses a single straight-through lane per direction. Admission checks conflicts between the simulated paths, so opposing lanes can cross together and perpendicular lanes wait for clearance. Declared destinations and turn types are intent metadata.
+
+In Pure V2V, dashed arrows point from sender to receiver for messages the receiver actually accepted. The map retains the latest delivery per direction and message type for 0.8 simulated seconds. Blue status arrows show routine broadcasts between nearby vehicles even when neither vehicle is yielding.
+
+### Headless reinforcement learning
+
+`simulation.rl_intersection.IntersectionEnv` runs Smart Intersection with a fixed 20 Hz physics clock and a decision every 0.5 simulated seconds. The policy can request a reservation for one lane leader, request two compatible leaders, or wait. `action_masks()` exposes valid requests, and the simulator rechecks each request at grant time. Emergency priority serves the emergency approach independently of the policy while conflicting committed traffic clears.
+
+Replay both rule-based controllers with the same seeded traffic and time limit:
+
+```sh
+python -m simulation.rl_benchmark --traffic balanced directional dense emergency --seeds 42 2026 --seconds 120
+```
+
+The benchmark emits JSON with an arrival schedule hash per case. Each approach retains vehicles in an upstream queue until its spawn point opens. Throughput counts cleared crossings per simulated minute. Wait includes time in the upstream queue and time moving below 0.5 m/s before the stop line, including wait accrued by unfinished trips. The report gives overall and per-approach wait percentiles, safety counts, emergency arrivals and entries, and response times from scheduled dispatch to first entry for emergencies that reached the junction.
+
+The environment exposes `reset(seed=...)`, `step(action)` and `action_masks()` without additional dependencies. Observations are 48 normalized values across four approaches, covering queue depth, stopped vehicles, longest accrued wait, leader motion and turn, and whether the approach has protected occupancy, a reservation, or emergency priority. Reward increases for safe crossings and decreases with waiting, with extra cost for emergency wait, accumulated wait beyond 30 seconds, and collisions.
 
 ---
 
