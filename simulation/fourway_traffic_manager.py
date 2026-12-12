@@ -8,7 +8,7 @@ import math
 import random
 import time
 from pathlib import Path
-from typing import Set, FrozenSet, Dict, Tuple
+from typing import Set, FrozenSet, Tuple
 
 try:
     from simulation.vehicle import VehicleAgent, VehicleState, AgentState
@@ -100,7 +100,6 @@ class FourWayTrafficManager:
 
         # ── Counters ──────────────────────────────────────────────────────────
         self.total_spawned  = 0
-        self.total_removed  = 0
 
         # ── V2V Statistics ────────────────────────────────────────────────────
         self.total_messages_sent = 0
@@ -437,9 +436,7 @@ class FourWayTrafficManager:
         for v in to_remove:
             self._on_vehicle_exit(v)
         remove_ids = {v.vehicle_id for v in to_remove}
-        before = len(self.vehicles)
         self.vehicles = [v for v in self.vehicles if v.vehicle_id not in remove_ids]
-        self.total_removed += before - len(self.vehicles)
 
         # 9. Clean up stale collision pairs
         live_ids = {v.vehicle_id for v in self.vehicles}
@@ -1003,13 +1000,6 @@ class FourWayTrafficManager:
         for v in self.vehicles:
             by_dir[v.route.source].append(v)
         return by_dir
-
-    def get_statistics(self) -> dict:
-        return {
-            "total_spawned":    self.total_spawned,
-            "total_removed":    self.total_removed,
-            "current_vehicles": len(self.vehicles),
-        }
 
     def __repr__(self):
         return f"FourWayTrafficManager(vehicles={len(self.vehicles)})"
