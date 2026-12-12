@@ -1,6 +1,18 @@
 # Multi-Agent V2V Traffic Negotiation Framework
 
-Vehicle-to-vehicle (V2V) coordination framework for autonomous vehicle agents. Agents exchange status, intent, and priority messages to coordinate intersection crossings, highway merges, overtakes, and emergency passage. Deterministic clearance checks govern movement while rule-based and learned controllers compete on the same traffic demand.
+## What it is
+
+A vehicle-to-vehicle (V2V) coordination framework for autonomous vehicle agents. Agents exchange status, intent, and priority messages to coordinate intersection crossings, highway merges, overtakes, and emergency passage. Rule-based and learned controllers act on the same traffic demand, and deterministic clearance checks govern movement.
+
+## The coordination problem
+
+At intersections and highway merges, vehicles need to decide who proceeds, who yields, and when there is room to move. A ramp vehicle that waits for an uncoordinated gap can hold up the queue behind it. Vehicles on compatible intersection approaches can lose time if they take turns unnecessarily. Emergency vehicles add urgency while conflicting traffic still needs time to clear.
+
+## How the framework helps
+
+- **Reduce avoidable waiting and keep traffic moving.** Compatible approaches can cross together. A mainline vehicle can slow to create a merge gap, and the ramp vehicle rechecks clearance before entering.
+- **Make better-informed autonomous decisions.** Agents exchange observations and intentions so coordination can account for nearby traffic, planned maneuvers, and emergency priority. PPO can adjust admission or merge timing within the same safety constraints.
+- **Measure the trade-offs.** Seeded comparisons track waiting time, throughput, collisions, and emergency response. Smart Intersection PPO reduced mean scenario p95 wait in one held-out evaluation and matched Pure V2V in a fresh replication. Highway PPO matched standard V2V on the key merge metrics reported below.
 
 **Python · FastAPI · React · NumPy PPO**
 
