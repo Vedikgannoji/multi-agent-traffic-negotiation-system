@@ -908,6 +908,12 @@ class FourWayTrafficManager:
                         "type": kind,
                         "timestamp": message.timestamp,
                     }
+                    if kind == "STATUS":
+                        links[key].update({
+                            "sender_state": message.payload.get("current_state"),
+                            "negotiation_outcome": message.payload.get("negotiation_outcome"),
+                            "reservation_state": message.payload.get("reservation_state"),
+                        })
         return list(links.values())
 
     def get_v2v_stats(self) -> dict:
