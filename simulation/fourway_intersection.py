@@ -24,11 +24,11 @@ from typing import Dict, List, Optional, Set
 
 try:
     from simulation.vehicle import Vehicle, VehicleState
-    from simulation.direction import Direction, Route, TurnType
+    from simulation.direction import Direction, Route
 except ImportError:
     sys.path.insert(0, str(Path(__file__).parent))
     from vehicle import Vehicle, VehicleState
-    from direction import Direction, Route, TurnType
+    from direction import Direction, Route
 
 
 # ── Phase constants ────────────────────────────────────────────────────────────
@@ -56,7 +56,6 @@ STOP_DISTANCE = 50.0
 CLEARANCE_DISTANCE = 30.0
 EMERGENCY_DECELERATION = 6.0
 COMMITMENT_SAFETY_MARGIN = 2.0
-DANGER_ZONE_MARGIN = 60.0
 
 
 class FourWayIntersection:
@@ -202,9 +201,6 @@ class FourWayIntersection:
 
     def _active_dirs(self) -> List[str]:
         return PHASE_DIRS.get(self.current_phase, [])
-
-    def _queue_size(self, dirs: List[str]) -> int:
-        return sum(len(self.queues[d]) for d in dirs)
 
     def _select_phase_for(self, all_vehicles: List[Vehicle]) -> str:
         ns_count = sum(1 for v in all_vehicles
