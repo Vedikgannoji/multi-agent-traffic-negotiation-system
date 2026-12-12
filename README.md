@@ -66,7 +66,7 @@ Vehicles can coordinate actions through negotiation mechanisms that support:
 
 The intersection uses a single straight-through lane per direction. Admission checks conflicts between the simulated paths, so opposing lanes can cross together and perpendicular lanes wait for clearance. Declared destinations and turn types are intent metadata.
 
-In Pure V2V, dashed arrows point from sender to receiver for messages the receiver actually accepted. The map retains the latest delivery per direction and message type for 0.8 simulated seconds. Blue status arrows show routine broadcasts between nearby vehicles even when neither vehicle is yielding.
+In Pure V2V, dashed arrows point from sender to receiver for messages the receiver actually accepted. The map retains the latest delivery per direction and message type for 0.8 simulated seconds. Routine status is blue, negotiating is amber, yielding is violet, and proceeding or crossing is green. Status packets use the state or decision advertised by the sender.
 
 ### Headless reinforcement learning
 
@@ -81,6 +81,18 @@ python -m simulation.rl_benchmark --traffic balanced directional dense emergency
 The benchmark emits JSON with an arrival schedule hash per case. Each approach retains vehicles in an upstream queue until its spawn point opens. Throughput counts cleared crossings per simulated minute. Wait includes time in the upstream queue and time moving below 0.5 m/s before the stop line, including wait accrued by unfinished trips. The report gives overall and per-approach wait percentiles, safety counts, emergency arrivals and entries, and response times from scheduled dispatch to first entry for emergencies that reached the junction.
 
 The environment exposes `reset(seed=...)`, `step(action)` and `action_masks()` without additional dependencies. Observations are 48 normalized values across four approaches, covering queue depth, stopped vehicles, longest accrued wait, leader motion and turn, and whether the approach has protected occupancy, a reservation, or emergency priority. Reward increases for safe crossings and decreases with waiting, with extra cost for emergency wait, accumulated wait beyond 30 seconds, and collisions.
+
+#### Train and evaluate masked PPO
+
+```sh
+python -m pip install -r requirements-rl.txt
+python -m simulation.rl_ppo --steps 12000 --seed 7
+python -m simulation.rl_benchmark --model artifacts/rl/intersection_ppo.npz --traffic balanced directional dense emergency --seeds 42 2026 --seconds 120
+```
+
+The NumPy trainer cycles through all four profiles and draws demand seeds from 10000–999999. Model evaluation uses deterministic masked actions and accepts evaluation seeds outside that range. The benchmark replays the same arrival schedule for each controller. Compare collisions and failed crossings first, then throughput, mean and p95 wait, per-approach p95 wait, and emergency entry counts and response times. Checkpoints are local training artifacts under `artifacts/rl/` by default.
+
+The learned controller's benchmark also reports waits when an admission was available, pair opportunities, and requests by approach. To test a work-conserving policy, pass `--strategy serve`. This keeps every simulator-approved admission action and allows waiting when no admission is available. `--strategy pair` also gives precedence to a compatible pair when one is available. Both strategies start from the simulator's safety mask. Pass `--initial-model` to warm-start from saved weights and use a new `--output` path for each candidate. Select candidates on validation seeds and reserve fresh seeds for the final comparison.
 
 ---
 
