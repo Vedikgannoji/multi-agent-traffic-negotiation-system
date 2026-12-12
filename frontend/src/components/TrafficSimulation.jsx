@@ -88,7 +88,7 @@ export default function TrafficSimulation({ state }) {
   const vehicles = useVehiclePositions(state.vehicles, state.control.paused);
   const { center_x: cx, center_y: cy, size, stop_positions: stop, granted_vehicle_ids: grants } = state.intersection;
   const half = size / 2;
-  const v2vEnabled = state.control.control_mode === 'pure_v2v';
+  const v2vEnabled = ['pure_v2v', 'ppo'].includes(state.control.control_mode);
   const roadHalf = 27;
   const points = new Map(vehicles.map(vehicle => [vehicle.id, point(vehicle, cx, cy)]));
   const granted = new Set(grants);
