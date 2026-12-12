@@ -133,6 +133,7 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
   const { control, geometry, metrics, vehicles, requests, links, events } = state;
   const [settings, setSettings] = useState(() => ({
     seed: control.seed, density: control.density, v2v_enabled: control.v2v_enabled,
+    learned_merge: control.learned_merge,
   }));
   const [comparison, setComparison] = useState(null);
   const [compareError, setCompareError] = useState('');
@@ -141,8 +142,13 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
   const [vehicleType, setVehicleType] = useState('standard');
 
   function config() {
-    return { ...settings, seed: Number(settings.seed) };
+    return { ...settings, seed: Number(settings.seed), learned_merge: settings.v2v_enabled && settings.learned_merge };
   }
+
+  const comparisonModes = comparison ? [
+    ['V2V on', comparison.v2v], ['V2V off', comparison.baseline],
+    ...(comparison.ppo ? [['Learned merge (PPO)', comparison.ppo]] : []),
+  ] : [];
 
   async function compare() {
     setComparing(true);
@@ -168,7 +174,7 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
             <h2 id="highway-title">Highway Coordination</h2>
             <p>{control.density} traffic · seed {control.seed} · {state.sim_time.toFixed(1)} sim s</p>
           </div>
-          <span className="highway-mode">{control.v2v_enabled ? 'V2V on' : 'V2V off'}</span>
+          <span className="highway-mode">{control.learned_merge ? 'Learned merge' : control.v2v_enabled ? 'V2V on' : 'V2V off'}</span>
         </div>
         <RoadMap geometry={geometry} vehicles={vehicles} requests={requests} links={links} paused={control.paused} />
         <div className="highway-legend">
@@ -212,6 +218,11 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
               onChange={event => setSettings({ ...settings, v2v_enabled: event.target.checked })} />
             Cooperative V2V
           </label>
+          {control.ppo_available && <label className="highway-checkbox">
+            <input type="checkbox" checked={settings.v2v_enabled && Boolean(settings.learned_merge)} disabled={!settings.v2v_enabled}
+              onChange={event => setSettings({ ...settings, learned_merge: event.target.checked })} />
+            Learned merge timing (PPO)
+          </label>}
           <button className="highway-primary" type="submit">Start new run</button>
         </form>
         <form className="highway-form" onSubmit={event => {
@@ -250,10 +261,10 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
       )}
       <ThroughputChart windows={windows} title="Exit throughput" />
 
-      <section className="highway-card highway-results" aria-label="V2V comparison">
+      <section className="highway-card highway-results" aria-label="Highway controller comparison">
         <div className="highway-card-header">
           <div>
-            <h2>V2V comparison</h2>
+            <h2>Controller comparison</h2>
             <p>120 simulated seconds per mode with the same arrival schedule.</p>
           </div>
           <button type="button" disabled={comparing || settings.seed === ''} onClick={compare}>
@@ -264,14 +275,16 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
         {comparison && (
           <table className="highway-table">
             <caption>Seed {comparison.seed} · {comparison.density} traffic · {comparison.duration} sim s</caption>
-            <thead><tr><th scope="col">Metric</th><th scope="col">V2V on</th><th scope="col">V2V off</th></tr></thead>
+            <thead><tr><th scope="col">Metric</th>{comparisonModes.map(([name]) => <th key={name} scope="col">{name}</th>)}</tr></thead>
             <tbody>
-              <tr><th scope="row">Merged / admitted</th><td>{comparison.v2v.merges} / {comparison.v2v.ramp_arrivals}</td>
-                <td>{comparison.baseline.merges} / {comparison.baseline.ramp_arrivals}</td></tr>
+              <tr><th scope="row">Merged / admitted</th>{comparisonModes.map(([name, run]) =>
+                <td key={name}>{run.merges} / {run.ramp_arrivals}</td>)}</tr>
               {metricRows.map(([label, key, suffix]) => (
-              <tr key={key}><th scope="row">{label}</th><td>{fmt(comparison.v2v[key], suffix)}</td>
-                <td>{fmt(comparison.baseline[key], suffix)}</td></tr>
+              <tr key={key}><th scope="row">{label}</th>{comparisonModes.map(([name, run]) =>
+                <td key={name}>{fmt(run[key], suffix)}</td>)}</tr>
               ))}
+              {comparison.ppo && <tr><th scope="row">Ramp time queued or stopped</th>{comparisonModes.map(([name, run]) =>
+                <td key={name}>{fmt(run.ramp_wait_seconds, ' veh-s')}</td>)}</tr>}
             </tbody>
           </table>
         )}
