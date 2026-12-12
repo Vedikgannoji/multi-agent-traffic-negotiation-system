@@ -255,6 +255,7 @@ def start_highway_run(request: HighwayRunRequest):
     with simulation_lock:
         fresh_run = HighwaySimulation(request.seed, request.density, request.v2v_enabled)
         fresh_run.speed = highway.speed
+        fresh_run.run_id = highway.run_id + 1
         highway = fresh_run
         return highway.get_state()
 
