@@ -1,9 +1,40 @@
 import { useEffect, useRef, useState } from 'react';
 import RoadVehicle from './RoadVehicle';
-import { roadTheme } from './roadTheme';
+import { roadTheme, v2vColors } from './roadTheme';
+import V2VArrow, { V2VArrowMarkers } from './V2VArrow';
 import './TrafficSimulation.css';
 
 const headings = { north: 90, south: -90, east: 180, west: 0 };
+const laneExits = { north: 'south', south: 'north', east: 'west', west: 'east' };
+const messageStyles = {
+  STATUS: { color: roadTheme.vehicle, offset: 1.5 },
+  INTENT: { color: v2vColors.intent, offset: 3.5 },
+  PRIORITY: { color: v2vColors.priority, offset: 5.5 },
+  YIELD: { color: v2vColors.yield, offset: 7.5 },
+  PROCEED: { color: v2vColors.grant, offset: 9.5 },
+  HELLO: { color: '#67e8f9', offset: 11.5 },
+  GRANT: { color: v2vColors.grant, offset: 13.5 },
+};
+
+export function IntersectionMessageLegend() {
+  return <div className="highway-legend" aria-label="V2V message colors">
+    <strong>V2V arrows</strong>
+    {Object.entries(messageStyles).map(([type, { color }]) => (
+      <span key={type}><i style={{ backgroundColor: color }} />{type[0] + type.slice(1).toLowerCase()}</span>
+    ))}
+  </div>;
+}
+
+function MessageArrow({ link, points }) {
+  const from = points.get(link.sender_id);
+  const to = points.get(link.receiver_id);
+  const style = messageStyles[link.type];
+  if (!from || !to || !style) return null;
+
+  return <V2VArrow namespace="intersection" kind={link.type} color={style.color}
+    from={from} to={to} inset={15} offset={style.offset}
+    title={`${link.type} · V${link.sender_id} → V${link.receiver_id} · ${link.timestamp.toFixed(2)} s`} />;
+}
 
 function point(vehicle, cx, cy) {
   const { source, position } = vehicle;
@@ -43,9 +74,12 @@ export default function TrafficSimulation({ state }) {
   const vehicles = useVehiclePositions(state.vehicles, state.control.paused);
   const { center_x: cx, center_y: cy, size, stop_positions: stop, granted_vehicle_ids: grants } = state.intersection;
   const half = size / 2;
+  const v2vEnabled = state.control.control_mode === 'pure_v2v';
   const roadHalf = 27;
   const points = new Map(vehicles.map(vehicle => [vehicle.id, point(vehicle, cx, cy)]));
   const granted = new Set(grants);
+  const hasGrant = vehicle => granted.has(vehicle.id) || vehicle.agent_state === 'crossing';
+  const isYielding = vehicle => vehicle.v2v_yield_locked && !hasGrant(vehicle) && !vehicle.colliding;
 
   return (
     <div className="intersection-map">
@@ -65,39 +99,22 @@ export default function TrafficSimulation({ state }) {
           <text x="20" y={cy + 48}>WEST</text>
           <text x="480" y={cy - 38} textAnchor="end">EAST</text>
         </g>
-        <defs>
-          <marker id="intersection-yield-arrow" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="4" markerHeight="4" orient="auto">
-            <path d="M0 0L8 4L0 8Z" fill="#c4b5fd" />
-          </marker>
-        </defs>
-        {state.conflict_edges.map(([a, b]) => {
-          const from = points.get(a);
-          const to = points.get(b);
-          if (!from || !to) return null;
-          return <line key={`${a}-${b}`} x1={from[0]} y1={from[1]} x2={to[0]} y2={to[1]}
-            stroke={roadTheme.request} strokeDasharray="4 3" opacity=".7"><title>{`Conflict V${a} / V${b}`}</title></line>;
-        })}
-        {vehicles.filter(vehicle => vehicle.agent_state === 'yielding').map(vehicle => {
-          const from = points.get(vehicle.id);
-          const to = points.get(vehicle.v2v_yield_partner_id);
-          if (!to) return null;
-          const inset = Math.min(.35, 15 / Math.max(1, Math.hypot(to[0] - from[0], to[1] - from[1])));
-          return <line key={vehicle.id} x1={from[0]} y1={from[1]} x2={to[0] + (from[0] - to[0]) * inset}
-            y2={to[1] + (from[1] - to[1]) * inset} stroke="#c4b5fd" strokeWidth="2" strokeDasharray="4 3"
-            markerEnd="url(#intersection-yield-arrow)"><title>{`V${vehicle.id} yields to V${vehicle.v2v_yield_partner_id}`}</title></line>;
-        })}
+        {v2vEnabled && <V2VArrowMarkers namespace="intersection" styles={messageStyles} />}
+        {v2vEnabled && (state.v2v_links ?? []).map(link => (
+          <MessageArrow key={`${link.sender_id}-${link.receiver_id}-${link.type}`} link={link} points={points} />
+        ))}
         {vehicles.map(vehicle => {
           const [x, y] = points.get(vehicle.id);
           const emergency = vehicle.vehicle_type !== 'standard' && Boolean(vehicle.vehicle_type);
-          const hasGrant = granted.has(vehicle.id) || vehicle.agent_state === 'crossing';
-          const yielding = vehicle.agent_state === 'yielding';
-          const negotiating = vehicle.agent_state === 'negotiating';
+          const crossing = hasGrant(vehicle);
+          const yielding = v2vEnabled && isYielding(vehicle);
+          const negotiating = v2vEnabled && vehicle.agent_state === 'negotiating';
           const color = vehicle.colliding ? '#ef4444' : emergency ? roadTheme.emergency
-            : hasGrant ? roadTheme.granted : yielding ? roadTheme.yield
+            : crossing ? roadTheme.granted : yielding ? roadTheme.yield
               : negotiating ? roadTheme.request : roadTheme.vehicle;
           return <RoadVehicle key={vehicle.id} x={x} y={y} heading={headings[vehicle.source]} scale={24 / 9.25}
-            color={color} emergency={emergency} highlighted={hasGrant || yielding || negotiating}
-            label={`V${vehicle.id} · ${vehicle.source} to ${vehicle.destination} · ${vehicle.agent_state} · ${vehicle.speed} m/s`} />;
+            color={color} emergency={emergency} highlighted={crossing || yielding || negotiating}
+            label={`V${vehicle.id} · ${vehicle.source} to ${laneExits[vehicle.source]} · ${yielding ? 'yielding' : vehicle.speed + ' m/s'}`} />;
         })}
       </svg>
     </div>
