@@ -6,7 +6,7 @@ import pytest
 
 from simulation.fourway_intersection import FourWayIntersection
 from simulation.fourway_traffic_manager import FourWayTrafficManager
-from simulation.vehicle import VehicleState
+from simulation.vehicle import AgentState, VehicleState
 
 
 def test_v2v_links_include_delivered_status_between_compatible_lanes():
@@ -25,6 +25,7 @@ def test_v2v_links_include_delivered_status_between_compatible_lanes():
         (south.vehicle_id, north.vehicle_id, "STATUS"),
     }
     assert len(links) == 2
+    assert all(link["sender_state"] == "crossing" for link in links)
     assert not far.message_inbox
     assert not manager.negotiation_engine.yield_locks
 
@@ -32,6 +33,28 @@ def test_v2v_links_include_delivered_status_between_compatible_lanes():
     south.position = 0
     manager.update(0.9)
     assert manager.get_v2v_links() == []
+
+
+def test_v2v_status_links_report_the_received_state_and_decision():
+    manager = FourWayTrafficManager(FourWayIntersection())
+    manager.set_control_mode("pure_v2v")
+    sender = manager.spawn_vehicle("north", "south", 15)
+    receiver = manager.spawn_vehicle("south", "north", 15)
+    sender.position = 320
+    receiver.position = 180
+    sender.agent_state = AgentState.YIELDING
+    sender.negotiation_outcome = "YIELD"
+    sender.broadcast_status(manager.message_bus, 0, force=True)
+    receiver.receive_messages(manager.message_bus)
+
+    sender.agent_state = AgentState.NEGOTIATING
+    sender.negotiation_outcome = "PROCEED"
+    sender.reservation_state = "CONFIRMED"
+    assert manager.get_v2v_links() == [{
+        "sender_id": sender.vehicle_id, "receiver_id": receiver.vehicle_id,
+        "type": "STATUS", "timestamp": 0, "sender_state": "yielding",
+        "negotiation_outcome": "YIELD", "reservation_state": "NONE",
+    }]
 
 
 def test_reservation_arbiter_grants_crossings_without_v2v_and_clears_links_on_mode_change():
