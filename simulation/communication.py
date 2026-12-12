@@ -45,18 +45,3 @@ class MessageBus:
     def clear_processed(self):
         """Clear all messages from the bus."""
         self.messages.clear()
-
-
-# Keep stub class for backward compatibility if imported elsewhere
-class CommunicationModule:
-    def broadcast_position(self, vehicle_id: int, position: float, lane: int):
-        pass
-
-    def receive_messages(self, vehicle_id: int) -> list:
-        return []
-
-    def send_infrastructure_update(self, data: dict):
-        pass
-
-    def request_route(self, vehicle_id: int, destination: str) -> list:
-        return []
