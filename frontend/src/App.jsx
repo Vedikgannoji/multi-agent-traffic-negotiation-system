@@ -96,7 +96,7 @@ export default function App() {
       ) : scenario === 'highway' ? (
         <HighwayDashboard state={state} windows={windows} onAction={onAction} error={error} apiUrl={API_URL} />
       ) : (
-        <IntersectionDashboard key={state.run_id} state={state} windows={windows} onAction={onAction} error={error} />
+        <IntersectionDashboard key={state.run_id} state={state} windows={windows} onAction={onAction} error={error} apiUrl={API_URL} />
       )}
     </div>
   );
