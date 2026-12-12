@@ -22,6 +22,10 @@ from simulation.fourway_intersection import FourWayIntersection
 from simulation.fourway_traffic_manager import FourWayTrafficManager
 from simulation.direction import Direction
 from simulation.highway import HighwaySimulation, compare_highway_modes
+from simulation.rl_benchmark import compare_baselines
+from simulation.rl_highway import compare_highway_policy
+from simulation.rl_intersection import LiveIntersectionPolicy
+from simulation.rl_runtime import load_policy
 
 # --- Global simulation state ---
 intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
@@ -29,6 +33,7 @@ manager = FourWayTrafficManager(intersection, road_length=500.0)
 simulation_lock = threading.Lock()
 simulation_running = False
 simulation_paused = False
+intersection_ppo = None
 highway = HighwaySimulation()
 active_scenario = "intersection"
 
@@ -78,7 +83,7 @@ class SimulationSpeedRequest(BaseModel):
 
 class ControlModeRequest(BaseModel):
     """Request model for updating simulation control mode."""
-    mode: str  # "assisted" or "pure_v2v"
+    mode: str  # "assisted", "pure_v2v", or "ppo"
 
 class ScenarioRequest(BaseModel):
     scenario: Literal["intersection", "highway"]
@@ -88,6 +93,12 @@ class HighwayRunRequest(BaseModel):
     seed: int = Field(42, ge=0, le=999999)
     density: Literal["light", "steady", "dense"] = "steady"
     v2v_enabled: bool = True
+    learned_merge: bool = False
+
+
+class IntersectionCompareRequest(BaseModel):
+    seed: int = Field(42, ge=0, le=999999)
+    traffic: Literal["balanced", "directional", "dense", "emergency"] = "balanced"
 
 
 class HighwayControlRequest(BaseModel):
@@ -130,7 +141,10 @@ def simulation_loop():
                     highway.advance(real_dt * highway.speed)
             elif not simulation_paused:
                 # dt = real elapsed time × speed multiplier
-                manager.update(dt=real_dt * simulation_speed)
+                if intersection_ppo is None:
+                    manager.update(dt=real_dt * simulation_speed)
+                else:
+                    intersection_ppo.advance(manager, real_dt * simulation_speed)
 
                 # Auto-spawn to maintain target count (one attempt per tick)
                 if len(manager.vehicles) < min(TARGET_VEHICLE_COUNT, MAX_VEHICLE_COUNT):
@@ -206,7 +220,8 @@ def _intersection_snapshot():
         "max_vehicle_count":     MAX_VEHICLE_COUNT,
         "current_vehicle_count": len(manager.vehicles),
         "total_spawned":         manager.total_spawned,
-        "control_mode":          manager.control_mode,
+        "control_mode":          "ppo" if intersection_ppo is not None else manager.control_mode,
+        "ppo_available":         load_policy("intersection") is not None,
     }
 
     return {
@@ -232,7 +247,7 @@ def _intersection_snapshot():
 def get_dashboard_state():
     with simulation_lock:
         if active_scenario == "highway":
-            return highway.get_state()
+            return _highway_snapshot()
         return {"scenario": "intersection", **_intersection_snapshot()}
 
 
@@ -247,18 +262,29 @@ def select_scenario(request: ScenarioRequest):
 @app.get("/highway/state")
 def get_highway_state():
     with simulation_lock:
-        return highway.get_state()
+        return _highway_snapshot()
+
+
+def _highway_snapshot():
+    snapshot = highway.get_state()
+    snapshot["control"]["ppo_available"] = load_policy("highway") is not None
+    return snapshot
 
 
 @app.post("/highway/run")
 def start_highway_run(request: HighwayRunRequest):
     global highway
     with simulation_lock:
-        fresh_run = HighwaySimulation(request.seed, request.density, request.v2v_enabled)
+        if request.learned_merge and not request.v2v_enabled:
+            raise HTTPException(status_code=400, detail="Learned merge cooperation requires V2V.")
+        policy = load_policy("highway") if request.learned_merge else None
+        if request.learned_merge and policy is None:
+            raise HTTPException(status_code=503, detail="Highway PPO checkpoint is unavailable.")
+        fresh_run = HighwaySimulation(request.seed, request.density, request.v2v_enabled, policy=policy)
         fresh_run.speed = highway.speed
         fresh_run.run_id = highway.run_id + 1
         highway = fresh_run
-        return highway.get_state()
+        return _highway_snapshot()
 
 
 @app.post("/highway/control")
@@ -283,7 +309,16 @@ def spawn_highway_vehicle(request: HighwaySpawnRequest):
 
 @app.post("/highway/compare")
 def compare_highway(request: HighwayRunRequest):
-    return compare_highway_modes(request.seed, request.density)
+    policy = load_policy("highway")
+    if policy is None:
+        return compare_highway_modes(request.seed, request.density)
+    comparison = compare_highway_policy(request.density, request.seed, 120, policy)
+    return {"seed": request.seed, "density": request.density, "duration": 120, **comparison["controllers"]}
+
+
+@app.post("/intersection/compare")
+def compare_intersection(request: IntersectionCompareRequest):
+    return compare_baselines(request.traffic, request.seed, 120, policy=load_policy("intersection"))
 
 
 @app.get("/traffic/state")
@@ -500,10 +535,20 @@ def resume_simulation():
 @app.post("/control/mode")
 def update_control_mode(request: ControlModeRequest):
     """Update simulation control mode."""
-    if request.mode not in ("assisted", "pure_v2v"):
+    global intersection_ppo
+    if request.mode not in ("assisted", "pure_v2v", "ppo"):
         raise HTTPException(status_code=400, detail="Invalid control mode")
     with simulation_lock:
-        manager.set_control_mode(request.mode)
+        if request.mode == "ppo":
+            policy = load_policy("intersection")
+            if policy is None:
+                raise HTTPException(status_code=503, detail="Intersection PPO checkpoint is unavailable.")
+            manager.set_control_mode("pure_v2v")
+            if intersection_ppo is None:
+                intersection_ppo = LiveIntersectionPolicy(policy)
+        else:
+            intersection_ppo = None
+            manager.set_control_mode(request.mode)
         return {
             "success": True,
             "mode": request.mode
@@ -513,8 +558,10 @@ def update_control_mode(request: ControlModeRequest):
 @app.post("/control/reset")
 def reset_simulation():
     """Reset simulation: remove all vehicles and clear all state including collision metrics."""
+    global intersection_ppo
     with simulation_lock:
         manager.reset()
+        intersection_ppo = None
 
         return {
             "success": True,
