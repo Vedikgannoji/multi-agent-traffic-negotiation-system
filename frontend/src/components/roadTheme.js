@@ -8,3 +8,10 @@ export const roadTheme = {
   yield: '#a78bfa',
   emergency: '#fb7185',
 };
+
+export const v2vColors = {
+  intent: '#fbbf24',
+  grant: '#6ee7b7',
+  yield: '#c4b5fd',
+  priority: '#fda4af',
+};
