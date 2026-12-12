@@ -30,6 +30,7 @@ export default function ControlPanel({ state, onAction, error }) {
         <select value={control.control_mode} onChange={event => onAction('/control/mode', 'POST', { mode: event.target.value })}>
           <option value="assisted">Reservation assisted</option>
           <option value="pure_v2v">Pure V2V</option>
+          <option value="ppo" disabled={!control.ppo_available}>Learned V2V (PPO)</option>
         </select>
       </label>
       <form className="highway-inline intersection-density" onSubmit={applyTarget}>
