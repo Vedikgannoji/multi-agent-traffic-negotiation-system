@@ -101,6 +101,7 @@ def test_status_broadcast_and_receipt_flow():
     # Setup intersection and manager
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     manager = FourWayTrafficManager(intersection, road_length=500.0)
+    manager.set_control_mode("pure_v2v")
     
     # Spawn vehicle A (North travels downward, starts at cy + rl = 250 + 250 = 500)
     # Spawn vehicle B (South travels upward, starts at cy - rl = 250 - 250 = 0)
@@ -152,6 +153,7 @@ def test_out_of_range_and_exit_pruning():
     
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     manager = FourWayTrafficManager(intersection, road_length=500.0)
+    manager.set_control_mode("pure_v2v")
     
     vA = manager.spawn_vehicle(source="north", destination="south")
     vB = manager.spawn_vehicle(source="south", destination="north")
