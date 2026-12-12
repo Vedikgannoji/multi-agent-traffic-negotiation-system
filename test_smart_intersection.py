@@ -9,6 +9,47 @@ from simulation.fourway_traffic_manager import FourWayTrafficManager
 from simulation.vehicle import VehicleState
 
 
+@pytest.mark.parametrize("mode", ["assisted", "pure_v2v"])
+@pytest.mark.parametrize("source, opposite", [
+    ("north", "south"), ("south", "north"), ("east", "west"), ("west", "east"),
+])
+@pytest.mark.parametrize("vehicle_type", ["standard", "ambulance"])
+def test_opposing_straight_path_can_enter_while_first_vehicle_is_crossing(mode, source, opposite, vehicle_type):
+    manager = FourWayTrafficManager(FourWayIntersection())
+    manager.set_control_mode(mode)
+    leader = manager.spawn_vehicle(source, opposite, 15, vehicle_type=vehicle_type)
+    follower = manager.spawn_vehicle(opposite, source, 15)
+    leader.position = 250
+    leader.speed = 15
+    follower.position = manager.intersection.get_stop_position(opposite)
+    follower.speed = 0
+
+    for _ in range(10):
+        manager.update(0.05)
+        assert not follower.v2v_yield_locked
+        assert follower.negotiation_outcome != "YIELD"
+        assert manager.total_collisions == 0
+
+    assert manager.intersection.is_in_intersection(leader)
+    assert manager.intersection.get_distance_to_stop_line(follower) < 0
+
+
+@pytest.mark.parametrize("mode", ["assisted", "pure_v2v"])
+def test_opposing_through_vehicle_waits_for_conflicting_turn(mode):
+    manager = FourWayTrafficManager(FourWayIntersection())
+    manager.set_control_mode(mode)
+    turning = manager.spawn_vehicle("north", "west", 15)
+    through = manager.spawn_vehicle("south", "north", 15)
+    turning.position = 250
+    through.position = manager.intersection.get_stop_position("south")
+
+    manager.update(0.05)
+
+    assert manager.intersection.is_in_intersection(turning)
+    assert manager.intersection.get_distance_to_stop_line(through) >= 0
+    assert manager.total_collisions == 0
+
+
 @pytest.mark.parametrize("seed", [42, 2026])
 def test_pure_v2v_replays_collision_at_demo_density(seed, monkeypatch):
     rng = random.Random(seed)
