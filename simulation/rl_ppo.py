@@ -1,4 +1,4 @@
-"""Masked PPO for the headless intersection, using a small NumPy actor-critic."""
+"""Masked PPO for the traffic simulator, using a small NumPy actor-critic."""
 
 import argparse
 import json
@@ -19,26 +19,30 @@ _CLIP = 0.2
 _ENTROPY_WEIGHT = 0.01
 _VALUE_WEIGHT = 0.5
 _LEARNING_RATE = 0.0003
+_OBSERVATION_SIZES = {"intersection": 48, "highway": 9}
 
 
 class MaskedPolicy:
-    def __init__(self, parameters, strategy="flexible"):
-        if strategy not in ADMISSION_STRATEGIES:
+    def __init__(self, parameters, strategy="flexible", *, scenario="intersection"):
+        if strategy not in ADMISSION_STRATEGIES or (scenario != "intersection" and strategy != "flexible"):
             raise ValueError(f"Unknown admission strategy: {strategy}")
         self.parameters = parameters
         self.strategy = strategy
+        self.scenario = scenario
+        self.actions = scenario_actions(scenario)
 
     @classmethod
-    def initialize(cls, observation_size, rng, *, strategy="flexible"):
+    def initialize(cls, observation_size, rng, *, strategy="flexible", scenario="intersection"):
         hidden = 64
+        count = len(scenario_actions(scenario))
         return cls({
             "input_weights": rng.normal(0, np.sqrt(2 / observation_size), (observation_size, hidden)),
             "input_bias": np.zeros(hidden),
-            "policy_weights": rng.normal(0, 0.01, (hidden, len(ACTIONS))),
-            "policy_bias": np.zeros(len(ACTIONS)),
+            "policy_weights": rng.normal(0, 0.01, (hidden, count)),
+            "policy_bias": np.zeros(count),
             "value_weights": rng.normal(0, 1 / np.sqrt(hidden), hidden),
             "value_bias": np.zeros(1),
-        }, strategy)
+        }, strategy, scenario=scenario)
 
     def _policy_mask(self, masks):
         if self.strategy == "flexible":
@@ -65,7 +69,7 @@ class MaskedPolicy:
 
     def save(self, path, training):
         metadata = json.dumps({
-            "version": _CHECKPOINT_VERSION, "actions": ACTIONS,
+            "version": _CHECKPOINT_VERSION, "actions": self.actions, "scenario": self.scenario,
             "strategy": self.strategy, "training": training,
         })
         with path.open("wb") as checkpoint:
@@ -75,10 +79,22 @@ class MaskedPolicy:
     def load(cls, path):
         with np.load(path, allow_pickle=False) as checkpoint:
             metadata = json.loads(checkpoint["metadata"].item())
-            if metadata["version"] != _CHECKPOINT_VERSION or metadata["actions"] != [list(action) for action in ACTIONS]:
-                raise ValueError("Checkpoint is incompatible with this intersection action space")
+            scenario = metadata.get("scenario", "intersection")
+            if metadata["version"] != _CHECKPOINT_VERSION or metadata["actions"] != [list(action) for action in scenario_actions(scenario)]:
+                raise ValueError("Checkpoint is incompatible with this scenario's action space")
             parameters = {name: checkpoint[name] for name in checkpoint.files if name != "metadata"}
-            return cls(parameters, metadata.get("strategy", "flexible"))
+            policy = cls(parameters, metadata.get("strategy", "flexible"), scenario=scenario)
+            hidden = parameters["input_bias"].size
+            actions = len(policy.actions)
+            shapes = {
+                "input_weights": (_OBSERVATION_SIZES[scenario], hidden), "input_bias": (hidden,),
+                "policy_weights": (hidden, actions), "policy_bias": (actions,),
+                "value_weights": (hidden,), "value_bias": (1,),
+            }
+            if not hidden or any(parameters[name].shape != shape or parameters[name].dtype.kind != "f"
+                                 or not np.isfinite(parameters[name]).all() for name, shape in shapes.items()):
+                raise ValueError("Invalid parameter shapes or values in PPO checkpoint")
+            return policy
 
     def _loss_and_gradients(self, observations, masks, actions, old_logs, advantages, returns):
         hidden, probabilities, values = self._forward(observations, masks)
@@ -142,13 +158,28 @@ def _advantages(rewards, values, bootstraps, episode_ends):
     return advantages
 
 
+def scenario_actions(scenario):
+    if scenario == "intersection":
+        return ACTIONS
+    if scenario == "highway":
+        from simulation.rl_highway import HIGHWAY_ACTIONS
+        return HIGHWAY_ACTIONS
+    raise ValueError(f"Unknown scenario: {scenario}")
+
+
 def train(*, steps, seed, duration=120, rollout_size=512, progress=None,
-          strategy="flexible", initial_policy=None):
+          strategy="flexible", initial_policy=None, scenario="intersection"):
     if steps <= 0 or rollout_size <= 0:
         raise ValueError("Training steps and rollout size must be positive")
     rng = np.random.default_rng(seed)
-    profiles = tuple(TRAFFIC)
-    env = IntersectionEnv(duration=duration)
+    action_count = len(scenario_actions(scenario))
+    if scenario == "highway":
+        from simulation.rl_highway import HighwayEnv, HIGHWAY_PROFILES
+        profiles = HIGHWAY_PROFILES
+        env = HighwayEnv(duration=duration)
+    else:
+        profiles = tuple(TRAFFIC)
+        env = IntersectionEnv(duration=duration)
     episodes = 0
 
     def reset_episode():
@@ -158,9 +189,12 @@ def train(*, steps, seed, duration=120, rollout_size=512, progress=None,
 
     observation, info = reset_episode()
     if initial_policy is None:
-        policy = MaskedPolicy.initialize(len(observation), rng, strategy=strategy)
+        policy = MaskedPolicy.initialize(len(observation), rng, strategy=strategy, scenario=scenario)
     else:
-        policy = MaskedPolicy({name: value.copy() for name, value in initial_policy.parameters.items()}, strategy)
+        if initial_policy.scenario != scenario:
+            raise ValueError("Initial checkpoint must match the training scenario")
+        policy = MaskedPolicy({name: value.copy() for name, value in initial_policy.parameters.items()},
+                              strategy, scenario=scenario)
     optimizer = Adam(policy.parameters)
     collisions = 0
 
@@ -169,7 +203,7 @@ def train(*, steps, seed, duration=120, rollout_size=512, progress=None,
         for _ in range(min(rollout_size, steps - start)):
             mask = np.asarray(info["action_mask"])
             _, probabilities, value = policy._forward(np.asarray(observation), mask)
-            action = int(rng.choice(len(ACTIONS), p=probabilities))
+            action = int(rng.choice(action_count, p=probabilities))
             next_observation, reward, terminated, truncated, next_info = env.step(action)
             done = terminated or truncated
             next_value = 0.0 if terminated else policy._forward(
@@ -178,7 +212,7 @@ def train(*, steps, seed, duration=120, rollout_size=512, progress=None,
             rollout.append((observation, mask, action, np.log(probabilities[action]), reward, value, next_value, done))
             if done:
                 episodes += 1
-                collisions += env.manager.total_collisions
+                collisions += env.metrics()["collisions"]
                 observation, info = reset_episode()
             else:
                 observation, info = next_observation, next_info
@@ -205,12 +239,17 @@ def main():
     parser.add_argument("--steps", type=int, default=12_000)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--seconds", type=int, default=120)
+    parser.add_argument("--scenario", choices=("intersection", "highway"), default="intersection")
     parser.add_argument("--strategy", choices=ADMISSION_STRATEGIES, default="flexible")
     parser.add_argument("--initial-model", type=Path, help="Warm-start policy and value weights from a checkpoint")
-    parser.add_argument("--output", type=Path, default=Path("artifacts/rl/intersection_ppo.npz"))
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.steps <= 0 or args.seed < 0 or args.seconds <= 0:
         parser.error("--steps and --seconds must be positive and --seed must be non-negative")
+    if args.scenario == "highway" and args.strategy != "flexible":
+        parser.error("Highway training uses the flexible strategy")
+    if args.output is None:
+        args.output = Path(f"artifacts/rl/{args.scenario}_ppo.npz")
 
     def progress(completed, episodes, collisions):
         if completed == args.steps or completed % 2048 == 0:
@@ -222,7 +261,7 @@ def main():
         parser.error(f"Cannot read initial PPO checkpoint: {error}")
     policy, summary = train(
         steps=args.steps, seed=args.seed, duration=args.seconds, progress=progress,
-        strategy=args.strategy, initial_policy=initial_policy,
+        strategy=args.strategy, initial_policy=initial_policy, scenario=args.scenario,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     policy.save(args.output, summary)
