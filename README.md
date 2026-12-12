@@ -64,7 +64,7 @@ Vehicles can coordinate actions through negotiation mechanisms that support:
 - **Pure V2V** uses the shared simulator negotiation engine to rank lane leaders by waiting time, distance, and queue position. A conflicting movement waits for physical clearance. Agents broadcast intent, ETA, priority, and crossing decisions over an in-memory message bus.
 - **Emergency priority** supports ambulances, fire trucks, and police vehicles in both modes. Priority activates when the emergency vehicle or the head of its queue nears the stop line. Already committed conflicts clear first, then the emergency approach is served. Priority ends once the rear of the emergency vehicle clears the intersection with a three-metre buffer. Dispatch an emergency vehicle using the **Vehicle type** selector and a direction button.
 
-The simulator uses a single lane per direction with axis-aligned motion. Destination and turn type are route metadata used by the conflict matrix. The live map visualizes those lanes, the actual stop positions, and V2V conflicts. Reinforcement learning and additional road scenarios are future phases.
+The intersection uses a single lane per direction with axis-aligned motion. Destination and turn type are route metadata used by the conflict matrix. The live map visualizes those lanes, the actual stop positions, and V2V conflicts.
 
 ---
 
@@ -195,10 +195,11 @@ http://localhost:5173
 |---|---|
 | Collision events | New overlapping vehicle pairs detected by the simulator. |
 | Safe and failed crossings | One outcome per vehicle. A collision can fail both vehicles before clearance. Passing accuracy is safe crossings divided by recorded outcomes. |
-| Throughput | Completed crossings per simulated second. |
+| Throughput | Completed crossings at the intersection or exits on the highway, reported as vehicles per simulated minute. The dashboard uses count differences over roughly five simulated seconds. |
+| Queued vehicles | Vehicles in each of the four intersection approach queues at the current tick. |
 | V2V traffic | Sent broadcasts, in-range receptions, and an estimated message rate per simulated second. |
 | Negotiation success | The selected vehicle reached the intersection. Cancelled sessions count as unsuccessful and active sessions are excluded from the success rate. |
-| Emergency response time | Simulated time from manual dispatch to first intersection entry. The dashboard reports the last and average successful response. |
+| Emergency response time | Simulated time from dispatch to junction entry at the intersection, or to exit on the highway. The dashboard reports the mean for completed responses. |
 
 ## Verify
 
@@ -228,28 +229,23 @@ This platform can be used to study:
 
 ## Highway Coordination
 
-Choose **Highway** from the dashboard's scenario selector. The highway has two through lanes and one ramp. Select the traffic level, seed, and V2V mode, then start a new run. Switching scenarios preserves both runs and advances only the selected one.
+Choose **Highway** from the dashboard's scenario selector. The highway has two through lanes and one ramp. Select the traffic level, seed, and V2V mode, then start a new run. Switching scenarios preserves each run and advances only the selected one.
 
 - Ramp vehicles announce merge intent and ETA as they approach the wait line. The lead vehicle can roll slowly into the separated portion of the curve while waiting for a safe gap. With V2V enabled, the mainline follower can slow to open a gap and preserve it until the ramp vehicle finishes merging. Vehicles recheck front and rear clearance before entering the mainline and reserve both lanes through the maneuver.
 - Vehicles steer gradually for lane changes. A pass requires fewer vehicles ahead in the passing lane, a sustained speed advantage, and enough road to complete it. The passing vehicle tracks the slower car and returns after clearing it when there is enough room and the right lane can sustain a similar speed. Waiting ramp requests take priority over new passing requests.
 - Choose **Ambulance**, **Fire truck**, or **Police** in the vehicle selector and dispatch from either lane or the ramp. On the mainline, a responder requests the left lane. With V2V enabled, nearby left-lane traffic yields right when it has a safe gap and ordinary traffic defers new moves into the response corridor. On the ramp, priority goes to the head of the responder's queue so vehicles merge in lane order. Committed maneuvers finish and all vehicles still use the same front and rear gap checks.
-- Emergency metrics show active and completed responses, completed cooperative yields, and average time from dispatch to the simulated downstream exit.
-- **Run comparison** replays the same arrival schedule and vehicle speeds for 120 simulated seconds with V2V on and off. Both modes use the same base clearance checks and car-following model. Cooperative merges add rear spacing and ask the receiving follower to keep the gap open.
-- Merge success is completed merges divided by ramp vehicles admitted by the end of the observation window. Average merge delay covers completed merges, from the first merge request to the end of the lane change. Throughput counts exits per simulated minute. A hard-braking event begins when actual deceleration reaches 4.5 m/s².
+- The dashboard shows completed emergency responses and mean dispatch-to-exit time when an emergency vehicle has been dispatched.
+- **Run comparison** replays the same arrival schedule and vehicle speeds for 120 simulated seconds with V2V on and off. Both modes use the same base clearance checks and car-following model. The comparison reports completed merges alongside admitted ramp vehicles to show how many merged within the observation window.
+- Mean merge delay covers completed merges, from the first merge request to the end of the lane change. Run-average throughput divides exits by elapsed simulated time. A hard-braking event begins when actual deceleration reaches 4.5 m/s².
 
 The movement model uses fixed steps and conservative lane occupancy for collision checks. Highway tests cover expiring requests, competing claims, gaps closing after a grant, occupied return lanes, and seeded dense traffic in both modes.
 
-## Future Extensions
+## Roadmap
 
-The architecture is designed to support a wide range of traffic scenarios, including:
+1. **Reinforcement learning** — train and evaluate intersection and highway policies against the existing controller baselines using held-out seeds.
+2. **Project optimization and deployment** — verify the simulator and dashboard and package them for deployment.
 
-* Roundabouts
-* Multi-intersection networks
-* Urban road networks
-* Large-scale agent coordination
-* Reinforcement learning for traffic optimization
-
----
+OpenStreetMap is a future source of road geometry after deployment.
 
 ## License
 
