@@ -142,6 +142,9 @@
 .highway-metrics span { font-size: .77rem; color: #475569; }
 .highway-metrics strong { font-size: 1.2rem; color: #0f172a; font-variant-numeric: tabular-nums; }
 .highway-results { align-self: start; }
+.highway-results .highway-card-header,
+.highway-results form { flex-wrap: wrap; }
+.highway-results input[type='number'] { width: 7.5rem; }
 .highway-table { width: 100%; border-collapse: collapse; margin-top: .75rem; text-align: left; }
 .highway-table caption { text-align: left; margin-bottom: .4rem; color: #475569; }
 .highway-table th, .highway-table td { padding: .4rem .3rem; border-bottom: 1px solid #e2e8f0; }
