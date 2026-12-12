@@ -83,7 +83,7 @@ class FourWayIntersection:
         self._clearance_timer: float   = 0.0
         self._pending_phase: Optional[str] = None
         self._draining_from_phase: Optional[str] = None
-        self.priority_direction = None
+        self.priority_vehicle = None
 
         # Grant state
         self.granted_vehicle_ids: Set[int] = set()
@@ -297,8 +297,8 @@ class FourWayIntersection:
         """
         self.phase_elapsed += dt
         priority_phase = None
-        if self.priority_direction is not None:
-            priority_phase = PHASE_NS if self.priority_direction in PHASE_DIRS[PHASE_NS] else PHASE_EW
+        if self.priority_vehicle is not None:
+            priority_phase = PHASE_NS if self.priority_vehicle.route.source in PHASE_DIRS[PHASE_NS] else PHASE_EW
             if self._handover_state != HANDOVER_ACTIVE:
                 self._pending_phase = priority_phase
 
@@ -376,7 +376,7 @@ class FourWayIntersection:
         if priority_phase is not None:
             should_switch = priority_phase != self.current_phase
             for v in all_vehicles:
-                if (v.route.source != self.priority_direction
+                if (v.route.conflicts_with(self.priority_vehicle.route)
                         and v.vehicle_id in self.granted_vehicle_ids
                         and not self.is_committed_to_cross(v)):
                     self._revoke_grant(v.vehicle_id)
@@ -400,7 +400,7 @@ class FourWayIntersection:
         self._pending_phase = None
         self._draining_from_phase = None
         self._draining_for_switch = False
-        self.priority_direction = None
+        self.priority_vehicle = None
         self.vehicles_inside.clear()
         self.committed_vehicles.clear()
         for queue in self.queues.values():
@@ -452,12 +452,8 @@ class FourWayIntersection:
         """
         SINGLE AUTHORITY for crossing grants.
         
-        Rules:
-          1. Never during DRAINING or CLEARANCE
-          2. Only active-phase vehicles
-          3. No grants if intersection occupied
-          4. No grants if committed vehicles exist
-          5. No grants if opposite corridor in conflict zone
+        Serve the active phase while preserving lane order and keeping
+        conflicting paths clear of grants and physical occupancy.
         """
         if self._handover_state != HANDOVER_ACTIVE:
             return
@@ -466,19 +462,19 @@ class FourWayIntersection:
         if not active_dirs:
             return
 
-        if self.intersection_occupancy_count() > 0:
-            return
-        if self.committed_vehicle_count() > 0:
-            return
-
         opposite_phase = self._opposite_phase()
         opposite_dirs = PHASE_DIRS.get(opposite_phase, [])
         if opposite_dirs and self._any_vehicle_in_conflict_zone(opposite_dirs):
             return
 
+        protected = [
+            v for v in self._all_vehicles
+            if v.state != VehicleState.COLLIDED and (
+                v.vehicle_id in self.granted_vehicle_ids
+                or (self.get_distance_to_stop_line(v) < 0 and not self.is_clear_for_admission(v))
+            )
+        ]
         for d in active_dirs:
-            if self.priority_direction is not None and d != self.priority_direction:
-                continue
             q = self.queues[d]
             if not q:
                 continue
@@ -491,8 +487,13 @@ class FourWayIntersection:
                 continue
             if lead.vehicle_id in self.granted_vehicle_ids:
                 continue
+            if self.priority_vehicle is not None and lead.route.conflicts_with(self.priority_vehicle.route):
+                continue
+            if any(v.route.source == d or lead.route.conflicts_with(v.route) for v in protected):
+                continue
 
             self.granted_vehicle_ids.add(lead.vehicle_id)
+            protected.append(lead)
             self.grant_times[lead.vehicle_id] = current_time
             self._grant_corridor[lead.vehicle_id] = self.current_phase
             self.total_reservations += 1
@@ -660,7 +661,7 @@ class FourWayIntersection:
 
     def run_arbiter(self, all_vehicles: List[Vehicle], dt: float,
                     current_time: float, priority_vehicle: Optional[Vehicle] = None):
-        self.priority_direction = priority_vehicle.route.source if priority_vehicle else None
+        self.priority_vehicle = priority_vehicle
         self._all_vehicles = all_vehicles
         live_ids = {v.vehicle_id for v in all_vehicles}
 
