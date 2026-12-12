@@ -25,6 +25,8 @@
 }
 
 .highway-workspace {
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(265px, 345px);
   align-content: start;
@@ -125,21 +127,20 @@
 .highway-controls .highway-checkbox { display: flex; align-items: center; gap: .4rem; }
 .highway-workspace button { cursor: pointer; font-weight: 650; }
 .highway-workspace button:hover { border-color: #2563eb; }
-.highway-workspace button:disabled { opacity: .55; cursor: wait; }
+.highway-workspace button:disabled { opacity: .55; cursor: not-allowed; }
 .highway-workspace .highway-primary { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
 .highway-workspace .highway-error { color: #991b1b; }
 
 .highway-metrics {
   display: grid;
   grid-column: 1 / -1;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: .7rem;
 }
 
 .highway-metrics div { display: grid; gap: .3rem; }
 .highway-metrics span { font-size: .77rem; color: #475569; }
 .highway-metrics strong { font-size: 1.2rem; color: #0f172a; font-variant-numeric: tabular-nums; }
-.highway-emergency-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .highway-results { align-self: start; }
 .highway-table { width: 100%; border-collapse: collapse; margin-top: .75rem; text-align: left; }
 .highway-table caption { text-align: left; margin-bottom: .4rem; color: #475569; }
@@ -151,10 +152,30 @@
 .highway-events li { display: flex; gap: .65rem; }
 .highway-events time { min-width: 3.8rem; font-variant-numeric: tabular-nums; color: #475569; }
 
+.intersection-density label { flex: 1; }
+.intersection-density output { color: #1d4ed8; }
+.intersection-density input { width: 100%; accent-color: #2563eb; }
+.intersection-spawn { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
+.intersection-spawn button, .sim-bars div > span:first-child { text-transform: capitalize; }
+.sim-response h3 { font-size: .9rem; }
+.sim-activity { grid-column: 1 / -1; }
+.sim-activity summary { cursor: pointer; font-weight: 700; }
+.sim-activity small { color: #475569; font-size: .8rem; margin-left: .5rem; font-weight: 500; }
+.sim-chart { align-self: start; }
+.highway-card .sim-chart-empty { min-height: 120px; display: grid; place-items: center; }
+.sim-trend { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .25rem .45rem; margin-top: .75rem; }
+.sim-trend svg { display: block; width: 100%; height: 105px; overflow: visible; }
+.sim-trend-y { display: flex; flex-direction: column; justify-content: space-between; text-align: right; }
+.sim-trend-y, .sim-trend figcaption { font-size: .72rem; color: #475569; font-variant-numeric: tabular-nums; }
+.sim-trend figcaption { grid-column: 2; display: flex; justify-content: space-between; }
+.sim-bars { display: grid; gap: .65rem; margin-block: .85rem .15rem; }
+.sim-bars div { display: grid; grid-template-columns: 3.2rem minmax(0, 1fr) 1.4rem; gap: .55rem; align-items: center; }
+.sim-bars strong { justify-self: end; font-variant-numeric: tabular-nums; }
+.sim-bar-track { display: block; background: #f1f5f9; border-radius: 3px; overflow: hidden; }
+.sim-bar-track i { display: block; height: .58rem; background: #2563eb; border-radius: 3px; }
+
 @media (max-width: 810px) {
   .highway-workspace { grid-template-columns: minmax(0, 1fr); }
-  .highway-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .highway-emergency-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app-header:has(.scenario-picker) { height: auto; flex-wrap: wrap; padding: .65rem; gap: .4rem; }
   .app-header:has(.scenario-picker) .app-meta-group { flex-wrap: wrap; gap: .55rem; }
 }
