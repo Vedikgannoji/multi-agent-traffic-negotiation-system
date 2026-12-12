@@ -283,13 +283,6 @@ Choose **Highway** from the dashboard's scenario selector. The highway has two t
 
 The movement model uses fixed steps and conservative lane occupancy for collision checks. Highway tests cover expiring requests, competing claims, gaps closing after a grant, occupied return lanes, and seeded dense traffic in both modes.
 
-## Roadmap
-
-1. **Reinforcement learning** — train and evaluate intersection and highway policies against the existing controller baselines using held-out seeds.
-2. **Project optimization and deployment** — verify the simulator and dashboard and package them for deployment.
-
-OpenStreetMap is a future source of road geometry after deployment.
-
 ## License
 
 This project is intended for educational, research, and experimentation purposes.
