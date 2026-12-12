@@ -1,10 +1,13 @@
 import TrafficSimulation, { IntersectionMessageLegend } from './TrafficSimulation';
 import ControlPanel from './ControlPanel';
 import { ApproachQueues, ThroughputChart } from './Charts';
+import IntersectionComparison from './IntersectionComparison';
 
-export default function IntersectionDashboard({ state, windows, onAction, error }) {
+const modeLabels = { assisted: 'Reservation assisted', pure_v2v: 'Pure V2V', ppo: 'Learned V2V' };
+
+export default function IntersectionDashboard({ state, windows, onAction, error, apiUrl }) {
   const { control, intersection, safety } = state;
-  const v2vEnabled = control.control_mode === 'pure_v2v';
+  const v2vEnabled = control.control_mode !== 'assisted';
   return (
     <main className="highway-workspace">
       <section className="highway-card" aria-labelledby="intersection-title">
@@ -13,7 +16,7 @@ export default function IntersectionDashboard({ state, windows, onAction, error 
             <h2 id="intersection-title">Smart Intersection</h2>
             <p>{state.sim_time.toFixed(1)} sim s{control.paused ? ' · Paused' : ''}</p>
           </div>
-          <span className="highway-mode">{v2vEnabled ? 'Pure V2V' : 'Reservation assisted'}</span>
+          <span className="highway-mode">{modeLabels[control.control_mode]}</span>
         </div>
         <TrafficSimulation state={state} />
         <div className="highway-legend">
@@ -32,6 +35,7 @@ export default function IntersectionDashboard({ state, windows, onAction, error 
       </section>
       <ThroughputChart windows={windows} title="Crossing throughput" />
       <ApproachQueues queues={intersection.waiting_counts} />
+      <IntersectionComparison apiUrl={apiUrl} />
       {v2vEnabled && (
         <details className="highway-card sim-activity">
           <summary>V2V activity</summary>
