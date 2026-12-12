@@ -94,6 +94,21 @@ The NumPy trainer cycles through all four profiles and draws demand seeds from 1
 
 The learned controller's benchmark also reports waits when an admission was available, pair opportunities, and requests by approach. To test a work-conserving policy, pass `--strategy serve`. This keeps every simulator-approved admission action and allows waiting when no admission is available. `--strategy pair` also gives precedence to a compatible pair when one is available. Both strategies start from the simulator's safety mask. Pass `--initial-model` to warm-start from saved weights and use a new `--output` path for each candidate. Select candidates on validation seeds and reserve fresh seeds for the final comparison.
 
+### Learned modes in the dashboard
+
+- In Smart Intersection, select **Learned V2V (PPO)** under **Coordination**. The model requests lane-leader admissions every 0.5 simulated seconds. The same reservation, conflict, and emergency rules that protect Pure V2V recheck each request.
+- In Highway, enable **Cooperative V2V** and **Learned merge timing (PPO)** before starting a new run. PPO can adjust the timing of a gap offer for an ordinary ramp vehicle within bounded conditions. Emergency handling, gap clearance, grant revocation, and protection of active merges remain with the simulator.
+- Each scenario's **Controller comparison** replays 120 simulated seconds of seeded demand in isolated runs. Learned modes are opt-in. The API reads the bundled checkpoints from `simulation/policies/`, while training writes candidate checkpoints to `artifacts/rl/`.
+
+Train and evaluate a Highway checkpoint locally:
+
+```sh
+python -m simulation.rl_ppo --scenario highway --steps 12288 --seed 37
+python -m simulation.rl_highway --model artifacts/rl/highway_ppo.npz --seeds 91 317 1109 5153 7013
+```
+
+The bundled intersection checkpoint warm-starts from the 12,000-step seed-7 run and adds 8,192 `serve` steps with seed 11. It improved mean scenario p95 wait from 56.76 to 51.54 seconds over 12 held-out cases and matched Pure V2V at 53.12 seconds in 16 replication cases. Highway's bundled checkpoint uses 12,288 steps with seed 37. Across 20 held-out cases it matched standard V2V's 377 merges, 12 hard brakes, 10 emergency exits, and 1,109.35 ramp vehicle-seconds. The learned Highway mode is available for experiments. Rule-based controllers remain the default.
+
 ---
 
 ## Agent Lifecycle
