@@ -189,6 +189,7 @@ def test_messages_per_second_ema():
     """Verify Messages Per Second EMA calculation works."""
     intersection = FourWayIntersection(center_x=250.0, center_y=250.0, size=40.0)
     manager = FourWayTrafficManager(intersection, road_length=500.0)
+    manager.set_control_mode("pure_v2v")
     
     # Add dummy messages to bus
     from simulation.communication import VehicleMessage, MessageType
