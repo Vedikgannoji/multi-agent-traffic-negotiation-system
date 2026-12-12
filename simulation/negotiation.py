@@ -158,7 +158,7 @@ class NegotiationEngine:
                     or intersection.is_clear_for_admission(vehicle)
                     or vid in intersection.granted_vehicle_ids
                     or (priority_vehicle is not None and vid not in committed
-                        and vehicle.route.source != priority_vehicle.route.source)):
+                        and vehicle.route.conflicts_with(priority_vehicle.route))):
                 self.confirmed_reservations.pop(vid)
 
         for pair, session in list(self.active_negotiations.items()):
@@ -235,7 +235,7 @@ class NegotiationEngine:
                 (other for other in blockers.values() if v.route.conflicts_with(other.route)),
                 None,
             )
-            emergency_hold = priority_vehicle is not None and v.route.source != priority_source
+            emergency_hold = priority_vehicle is not None and v.route.conflicts_with(priority_vehicle.route)
             if blocker is None and not emergency_hold:
                 v.reservation_state = "CONFIRMED"
                 v.reservation_entry_time = v.estimated_entry_time
@@ -256,7 +256,7 @@ class NegotiationEngine:
             v.negotiation_outcome = "YIELD"
             v.negotiation_partner_id = str(winner_id)
             v.reason_for_yield = (
-                "Emergency approach has priority" if emergency_hold
+                "Emergency approach has priority" if blocker is None
                 else f"Conflicting reservation or occupancy for V{winner_id}"
             )
             v.v2v_yield_locked = True
