@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import RoadVehicle from './RoadVehicle';
+import { roadTheme } from './roadTheme';
+import { ThroughputChart } from './Charts';
 import './HighwayDashboard.css';
 
 const laneName = { right: 'Right lane', left: 'Left lane', ramp: 'Ramp' };
@@ -71,11 +74,11 @@ function RoadMap({ geometry, vehicles, requests, links, paused }) {
 
   return (
     <svg className="highway-map" viewBox={`0 0 ${length + 58} 218`} role="img" aria-label="Live highway traffic and curved ramp merge">
-      <rect width={length + 58} height="218" rx="12" fill="#f1f5f9" />
-      <polyline points={pointString(rampPath)} fill="none" stroke="#334155"
+      <rect width={length + 58} height="218" rx="12" fill={roadTheme.surface} />
+      <polyline points={pointString(rampPath)} fill="none" stroke={roadTheme.asphalt}
         strokeWidth={halfLane * 2} strokeLinejoin="round" />
-      <rect x={x(0)} y={left - halfLane} width={length + 7} height={halfLane * 4} rx="6" fill="#334155" />
-      <path d={`M ${x(5)} ${left + halfLane} H ${x(length)}`} stroke="#94a3b8" strokeDasharray="12 8" />
+      <rect x={x(0)} y={left - halfLane} width={length + 7} height={halfLane * 4} rx="6" fill={roadTheme.asphalt} />
+      <path d={`M ${x(5)} ${left + halfLane} H ${x(length)}`} stroke={roadTheme.divider} strokeDasharray="12 8" />
       <polyline points={curve} fill="none" stroke="#fbbf24" opacity=".16"
         strokeWidth={halfLane * 1.65} strokeLinejoin="round" />
       <polyline points={curve} fill="none" stroke="#fbbf24" opacity=".65" strokeDasharray="5 5" />
@@ -120,38 +123,25 @@ function RoadMap({ geometry, vehicles, requests, links, paused }) {
       {frame.map(vehicle => {
         const point = positions.get(vehicle.id);
         const emergency = vehicle.vehicle_type && vehicle.vehicle_type !== 'standard';
-        const color = emergency ? '#fb7185'
-          : vehicle.target ? '#34d399' : vehicle.origin === 'ramp' ? '#fbbf24' : '#60a5fa';
+        const color = emergency ? roadTheme.emergency
+          : vehicle.target ? roadTheme.granted : vehicle.origin === 'ramp' ? roadTheme.request : roadTheme.vehicle;
         const heading = Math.atan(vehicle.slope * scale) * 180 / Math.PI;
-        const width = vehicleLength * 1.85;
-        return (
-          <g key={vehicle.id} transform={`translate(${point.x} ${point.y}) rotate(${heading})`}>
-            <title>{`V${vehicle.id} · ${vehicleNames[vehicle.vehicle_type] ?? vehicleNames.standard} · ${laneName[vehicle.lane]} · ${vehicle.speed} m/s · ${vehicle.decision}`}</title>
-            {(emergency || requesting.has(vehicle.id)) &&
-              <rect x={-width / 2 - 2} y="-4.4" width={width + 4} height="8.8"
-                rx="2.5" fill="none" stroke={color} strokeWidth="1.15" />}
-            <rect x={-width / 2} y="-2.8" width={width} height="5.6"
-              rx="1.2" fill={color} stroke="#f8fafc" strokeWidth=".45" />
-            <rect x="1.05" y="-2.05" width="1.55" height="4.1" rx=".4" fill="#1e293b" opacity=".8" />
-            <path d="M 3.55 -1.65 v .75 M 3.55 .9 v .75" stroke="#f8fafc" strokeWidth=".65" />
-            {emergency && <path d="M -2.9 0 h 2.6 m -1.3 -1.3 v 2.6" stroke="#fff" strokeWidth=".8" />}
-          </g>
-        );
+        return <RoadVehicle key={vehicle.id} x={point.x} y={point.y} heading={heading} scale={vehicleLength / 5}
+          color={color} emergency={emergency} highlighted={requesting.has(vehicle.id)}
+          label={`V${vehicle.id} · ${vehicleNames[vehicle.vehicle_type] ?? vehicleNames.standard} · ${laneName[vehicle.lane]} · ${vehicle.speed} m/s · ${vehicle.decision}`} />;
       })}
     </svg>
   );
 }
 
 const metricRows = [
-  ['Merge success', 'merge_success_pct', '%'],
-  ['Average merge delay', 'avg_merge_delay', ' s'],
-  ['Throughput', 'throughput_per_min', ' veh/min'],
+  ['Mean merge delay', 'avg_merge_delay', ' s'],
+  ['Run-average throughput', 'throughput_per_min', ' veh/min'],
   ['Hard-braking events', 'hard_brakes'],
-  ['Collisions', 'collisions'],
-  ['Overtakes', 'overtakes'],
+  ['Collision events', 'collisions'],
 ];
 
-export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
+export default function HighwayDashboard({ state, windows, onAction, error, apiUrl }) {
   const { control, geometry, metrics, vehicles, requests, links, events } = state;
   const [settings, setSettings] = useState(() => ({
     seed: control.seed, density: control.density, v2v_enabled: control.v2v_enabled,
@@ -264,19 +254,19 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
       </section>
 
       {metrics.emergency_dispatched > 0 && (
-        <section className="highway-card highway-metrics highway-emergency-metrics" aria-label="Highway emergency response">
-          <div><span>Emergency vehicles active</span><strong>{metrics.emergency_active}</strong></div>
-          <div><span>Completed / dispatched</span><strong>{metrics.emergency_completed} / {metrics.emergency_dispatched}</strong></div>
-          <div><span>Average dispatch to exit</span><strong>{fmt(metrics.avg_emergency_response, ' s')}</strong></div>
-          <div><span>Completed cooperative yields</span><strong>{metrics.emergency_yields}</strong></div>
-        </section>
+        <div className="highway-card sim-response sim-activity" aria-label="Emergency response">
+          <h3>Emergency response</h3>
+          <p>{metrics.emergency_completed} of {metrics.emergency_dispatched} cleared the exit
+            {metrics.avg_emergency_response != null && ` · Mean time to exit ${fmt(metrics.avg_emergency_response, ' s')}`}</p>
+        </div>
       )}
+      <ThroughputChart windows={windows} title="Exit throughput" />
 
       <section className="highway-card highway-results" aria-label="V2V comparison">
         <div className="highway-card-header">
           <div>
             <h2>V2V comparison</h2>
-            <p>Replay 120 simulated seconds in both modes using the selected traffic and seed.</p>
+            <p>120 simulated seconds per mode with the same arrival schedule.</p>
           </div>
           <button type="button" disabled={comparing || settings.seed === ''} onClick={compare}>
             {comparing ? 'Running…' : 'Run comparison'}
@@ -288,8 +278,8 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
             <caption>Seed {comparison.seed} · {comparison.density} traffic · {comparison.duration} sim s</caption>
             <thead><tr><th scope="col">Metric</th><th scope="col">V2V on</th><th scope="col">V2V off</th></tr></thead>
             <tbody>
-              <tr><th scope="row">Ramp vehicles admitted</th><td>{comparison.v2v.ramp_arrivals}</td>
-                <td>{comparison.baseline.ramp_arrivals}</td></tr>
+              <tr><th scope="row">Merged / admitted</th><td>{comparison.v2v.merges} / {comparison.v2v.ramp_arrivals}</td>
+                <td>{comparison.baseline.merges} / {comparison.baseline.ramp_arrivals}</td></tr>
               {metricRows.map(([label, key, suffix]) => (
               <tr key={key}><th scope="row">{label}</th><td>{fmt(comparison.v2v[key], suffix)}</td>
                 <td>{fmt(comparison.baseline[key], suffix)}</td></tr>
@@ -299,10 +289,8 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
         )}
       </section>
 
-      <section className="highway-card highway-results" aria-label="Highway maneuver events">
-        <div className="highway-card-header">
-          <div><h2>Maneuver activity</h2><p>{requests.length} active · {metrics.messages} V2V messages</p></div>
-        </div>
+      <details className="highway-card sim-activity" aria-label="Highway maneuver events">
+        <summary>Maneuver activity <small>{requests.length} active</small></summary>
         {requests.length > 0 && (
           <ul className="highway-requests">
             {requests.map(r => <li key={r.id}><strong>V{r.id}</strong> {requestNames[r.kind] ?? r.kind} to {laneName[r.target]} · {r.state}
@@ -318,7 +306,7 @@ export default function HighwayDashboard({ state, onAction, error, apiUrl }) {
             </li>)}
           </ol>
         ) : <p>No maneuver events yet.</p>}
-      </section>
+      </details>
     </main>
   );
 }
