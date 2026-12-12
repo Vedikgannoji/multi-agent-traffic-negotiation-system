@@ -1,9 +1,10 @@
-import TrafficSimulation from './TrafficSimulation';
+import TrafficSimulation, { IntersectionMessageLegend } from './TrafficSimulation';
 import ControlPanel from './ControlPanel';
 import { ApproachQueues, ThroughputChart } from './Charts';
 
 export default function IntersectionDashboard({ state, windows, onAction, error }) {
   const { control, intersection, safety } = state;
+  const v2vEnabled = control.control_mode === 'pure_v2v';
   return (
     <main className="highway-workspace">
       <section className="highway-card" aria-labelledby="intersection-title">
@@ -12,16 +13,17 @@ export default function IntersectionDashboard({ state, windows, onAction, error 
             <h2 id="intersection-title">Smart Intersection</h2>
             <p>{state.sim_time.toFixed(1)} sim s{control.paused ? ' · Paused' : ''}</p>
           </div>
-          <span className="highway-mode">{control.control_mode === 'pure_v2v' ? 'Pure V2V' : 'Reservation assisted'}</span>
+          <span className="highway-mode">{v2vEnabled ? 'Pure V2V' : 'Reservation assisted'}</span>
         </div>
         <TrafficSimulation state={state} />
         <div className="highway-legend">
           <span><i className="legend-mainline" /> Vehicle</span>
-          <span><i className="legend-ramp" /> Negotiation / conflict</span>
+          {v2vEnabled && <span><i className="legend-ramp" /> Negotiating</span>}
           <span><i className="legend-grant" /> Crossing / grant</span>
-          <span><i className="legend-yield" /> Yield</span>
+          {v2vEnabled && <span><i className="legend-yield" /> Yield</span>}
           <span><i className="legend-emergency" /> Emergency vehicle</span>
         </div>
+        {v2vEnabled && <IntersectionMessageLegend />}
       </section>
       <ControlPanel state={state} onAction={onAction} error={error} />
       <section className="highway-card highway-metrics" aria-label="Intersection metrics">
@@ -30,7 +32,7 @@ export default function IntersectionDashboard({ state, windows, onAction, error 
       </section>
       <ThroughputChart windows={windows} title="Crossing throughput" />
       <ApproachQueues queues={intersection.waiting_counts} />
-      {control.control_mode === 'pure_v2v' && (
+      {v2vEnabled && (
         <details className="highway-card sim-activity">
           <summary>V2V activity</summary>
           <ul className="highway-requests">
