@@ -16,7 +16,7 @@ export default function ControlPanel({ state, onAction, error }) {
     <aside className="highway-card highway-controls" aria-label="Intersection controls">
       <h2>Simulation controls</h2>
       <div className="highway-inline">
-        <button type="button" onClick={() => onAction(`/control/${control.paused ? 'resume' : 'pause'}`, 'POST')}>
+        <button className="highway-primary" type="button" onClick={() => onAction(`/control/${control.paused ? 'resume' : 'pause'}`, 'POST')}>
           {control.paused ? 'Resume' : 'Pause'}
         </button>
         <button type="button" onClick={() => onAction('/control/reset', 'POST')}>Reset</button>
@@ -34,12 +34,13 @@ export default function ControlPanel({ state, onAction, error }) {
         </select>
       </label>
       <form className="highway-inline intersection-density" onSubmit={applyTarget}>
-        <label>Target vehicles <output>{target}</output>
+        <label><span>Target vehicles <output>{target}</output></span>
           <input type="range" min="0" max={control.max_vehicle_count} value={target}
             onChange={event => setDraftTarget(Number(event.target.value))} />
         </label>
         <button type="submit" disabled={target === control.target_vehicle_count}>Apply</button>
       </form>
+      <h3 className="dispatch-title">{vehicleType === 'standard' ? 'Spawn vehicle' : 'Dispatch emergency vehicle'}</h3>
       <label>Vehicle type
         <select value={vehicleType} onChange={event => setVehicleType(event.target.value)}>
           <option value="standard">Standard</option>
@@ -52,7 +53,7 @@ export default function ControlPanel({ state, onAction, error }) {
         {['north', 'south', 'east', 'west'].map(direction => (
           <button type="button" key={direction}
             onClick={() => onAction(`/spawn/${direction}`, 'POST', { vehicle_type: vehicleType })}>
-            {direction}
+            From {direction}
           </button>
         ))}
       </div>

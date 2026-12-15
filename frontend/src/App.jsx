@@ -69,20 +69,18 @@ export default function App() {
   return (
     <div className="app-container">
       <header className="app-header">
-        <h1 className="app-title">Multi-Agent Traffic Coordinator</h1>
-        <div className="app-meta-group">
-          <label className="scenario-picker">
-            <span>Scenario</span>
-            <select value={scenario} disabled={!isConnected}
-              onChange={event => onAction('/control/scenario', 'POST', { scenario: event.target.value })}>
-              <option value="intersection">Smart Intersection</option>
-              <option value="highway">Highway</option>
-            </select>
-          </label>
-          <div className="app-status">
-            <span className={`status-dot ${isConnected ? 'connected' : 'disconnected'}`} />
-            <span>{isConnected ? 'Connected' : 'Offline'}</span>
-          </div>
+        <h1 className="app-title"><img src="/favicon.svg" width="28" height="28" alt="" />Multi-Agent V2V communication traffic negotiation system</h1>
+        <nav className="scenario-picker" aria-label="Scenario">
+          {Object.entries({ intersection: 'Smart Intersection', highway: 'Highway' }).map(([id, name]) => (
+            <button key={id} type="button" disabled={!isConnected} aria-pressed={scenario === id}
+              onClick={() => scenario !== id && onAction('/control/scenario', 'POST', { scenario: id })}>
+              {name}
+            </button>
+          ))}
+        </nav>
+        <div className="app-status" role="status">
+          <span className={`status-dot ${isConnected ? 'connected' : 'disconnected'}`} />
+          <span>{isConnected ? 'Connected' : 'Offline'}</span>
         </div>
       </header>
 
@@ -94,9 +92,9 @@ export default function App() {
           </section>
         </main>
       ) : scenario === 'highway' ? (
-        <HighwayDashboard state={state} windows={windows} onAction={onAction} error={error} apiUrl={API_URL} />
+        <HighwayDashboard state={state} windows={windows} onAction={onAction} error={error} />
       ) : (
-        <IntersectionDashboard key={state.run_id} state={state} windows={windows} onAction={onAction} error={error} apiUrl={API_URL} />
+        <IntersectionDashboard key={state.run_id} state={state} windows={windows} onAction={onAction} error={error} />
       )}
     </div>
   );

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import RoadVehicle from './RoadVehicle';
 import { roadTheme, v2vColors } from './roadTheme';
 import V2VArrow, { V2VArrowMarkers } from './V2VArrow';
-import { ThroughputChart } from './Charts';
+import { SampledTrend, ThroughputChart } from './Charts';
+import V2VActivity from './V2VActivity';
 import './HighwayDashboard.css';
 
 const laneName = { right: 'Right lane', left: 'Left lane', ramp: 'Ramp' };
@@ -124,46 +125,22 @@ function RoadMap({ geometry, vehicles, requests, links, paused }) {
 
 const metricRows = [
   ['Mean merge delay', 'avg_merge_delay', ' s'],
-  ['Run-average throughput', 'throughput_per_min', ' veh/min'],
+  ['Completed ramp merges', 'merges'],
   ['Hard-braking events', 'hard_brakes'],
   ['Collision events', 'collisions'],
 ];
 
-export default function HighwayDashboard({ state, windows, onAction, error, apiUrl }) {
+export default function HighwayDashboard({ state, windows, onAction, error }) {
   const { control, geometry, metrics, vehicles, requests, links, events } = state;
   const [settings, setSettings] = useState(() => ({
     seed: control.seed, density: control.density, v2v_enabled: control.v2v_enabled,
     learned_merge: control.learned_merge,
   }));
-  const [comparison, setComparison] = useState(null);
-  const [compareError, setCompareError] = useState('');
-  const [comparing, setComparing] = useState(false);
   const [spawnLane, setSpawnLane] = useState('ramp');
   const [vehicleType, setVehicleType] = useState('standard');
 
   function config() {
     return { ...settings, seed: Number(settings.seed), learned_merge: settings.v2v_enabled && settings.learned_merge };
-  }
-
-  const comparisonModes = comparison ? [
-    ['V2V on', comparison.v2v], ['V2V off', comparison.baseline],
-    ...(comparison.ppo ? [['Learned merge (PPO)', comparison.ppo]] : []),
-  ] : [];
-
-  async function compare() {
-    setComparing(true);
-    setCompareError('');
-    try {
-      const response = await fetch(`${apiUrl}/highway/compare`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config()),
-      });
-      if (!response.ok) throw new Error('Enter a valid scenario seed and try again.');
-      setComparison(await response.json());
-    } catch (err) {
-      setCompareError(err.message);
-    } finally {
-      setComparing(false);
-    }
   }
 
   return (
@@ -172,7 +149,7 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
         <div className="highway-card-header">
           <div>
             <h2 id="highway-title">Highway Coordination</h2>
-            <p>{control.density} traffic · seed {control.seed} · {state.sim_time.toFixed(1)} sim s</p>
+            <p>{control.density} traffic · seed {control.seed} · {state.sim_time.toFixed(1)} s elapsed{control.paused && ' · Paused'}</p>
           </div>
           <span className="highway-mode">{control.learned_merge ? 'Learned merge' : control.v2v_enabled ? 'V2V on' : 'V2V off'}</span>
         </div>
@@ -184,6 +161,11 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
           <span><i className="legend-yield" /> Cooperative yield</span>
           <span><i className="legend-emergency" /> Emergency vehicle / priority</span>
         </div>
+        <section className="highway-metrics" aria-label="Live highway metrics">
+          {metricRows.map(([label, key, suffix]) => (
+            <div key={key}><span>{label}</span><strong>{fmt(metrics[key], suffix)}</strong></div>
+          ))}
+        </section>
       </section>
 
       <aside className="highway-card highway-controls" aria-label="Highway controls">
@@ -246,12 +228,6 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
         {error && <p className="highway-error" role="alert">{error}</p>}
       </aside>
 
-      <section className="highway-card highway-metrics" aria-label="Live highway metrics">
-        {metricRows.map(([label, key, suffix]) => (
-          <div key={key}><span>{label}</span><strong>{fmt(metrics[key], suffix)}</strong></div>
-        ))}
-      </section>
-
       {metrics.emergency_dispatched > 0 && (
         <div className="highway-card sim-response sim-activity" aria-label="Emergency response">
           <h3>Emergency response</h3>
@@ -259,39 +235,18 @@ export default function HighwayDashboard({ state, windows, onAction, error, apiU
             {metrics.avg_emergency_response != null && ` · Mean time to exit ${fmt(metrics.avg_emergency_response, ' s')}`}</p>
         </div>
       )}
-      <ThroughputChart windows={windows} title="Exit throughput" />
-
-      <section className="highway-card highway-results" aria-label="Highway controller comparison">
-        <div className="highway-card-header">
-          <div>
-            <h2>Controller comparison</h2>
-            <p>120 simulated seconds per mode with the same arrival schedule.</p>
-          </div>
-          <button type="button" disabled={comparing || settings.seed === ''} onClick={compare}>
-            {comparing ? 'Running…' : 'Run comparison'}
-          </button>
-        </div>
-        {compareError && <p className="highway-error" role="alert">{compareError}</p>}
-        {comparison && (
-          <table className="highway-table">
-            <caption>Seed {comparison.seed} · {comparison.density} traffic · {comparison.duration} sim s</caption>
-            <thead><tr><th scope="col">Metric</th>{comparisonModes.map(([name]) => <th key={name} scope="col">{name}</th>)}</tr></thead>
-            <tbody>
-              <tr><th scope="row">Merged / admitted</th>{comparisonModes.map(([name, run]) =>
-                <td key={name}>{run.merges} / {run.ramp_arrivals}</td>)}</tr>
-              {metricRows.map(([label, key, suffix]) => (
-              <tr key={key}><th scope="row">{label}</th>{comparisonModes.map(([name, run]) =>
-                <td key={name}>{fmt(run[key], suffix)}</td>)}</tr>
-              ))}
-              {comparison.ppo && <tr><th scope="row">Ramp time queued or stopped</th>{comparisonModes.map(([name, run]) =>
-                <td key={name}>{fmt(run.ramp_wait_seconds, ' veh-s')}</td>)}</tr>}
-            </tbody>
-          </table>
-        )}
-      </section>
+      {control.v2v_enabled && <V2VActivity links={links} />}
+      <div className="sim-analytics" role="group" aria-label="Highway charts">
+        <ThroughputChart windows={windows} title="Exit throughput" />
+        <SampledTrend windows={windows} metric="backlog" unit="veh" title="Ramp backlog"
+          description="Vehicles still on the ramp" />
+        <SampledTrend windows={windows} metric="mergeDelay" unit="s" title="Merge delay trend"
+          description="From first request to merge completion, averaged per interval"
+          emptyMessage="Waiting for a completed ramp merge." />
+      </div>
 
       <details className="highway-card sim-activity" aria-label="Highway maneuver events">
-        <summary>Maneuver activity <small>{requests.length} active</small></summary>
+        <summary>Maneuver activity <small>{requests.length} active maneuvers</small></summary>
         {requests.length > 0 && (
           <ul className="highway-requests">
             {requests.map(r => <li key={r.id}><strong>V{r.id}</strong> {requestNames[r.kind] ?? r.kind} to {laneName[r.target]} · {r.state}
