@@ -760,7 +760,7 @@ class HighwaySimulation:
             "control": {"paused": self.paused, "speed": self.speed, "seed": self.seed,
                         "density": self.density, "v2v_enabled": self.v2v_enabled,
                         "learned_merge": self.policy is not None},
-            "metrics": self.get_metrics(),
+            "metrics": {**self.get_metrics(), "merge_delay_sum": self.metrics["merge_delay_sum"]},
             "events": list(self.events),
             "links": links,
             "requests": [
