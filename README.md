@@ -61,7 +61,7 @@ npm ci
 npm run dev
 ```
 
-Open the [dashboard](http://localhost:5173). The API runs on [port 8000](http://localhost:8000). Select a scenario and controller, then use **Controller comparison** to replay 120 simulated seconds of seeded demand. Both learned modes are opt-in, and the dashboard loads the bundled checkpoints from `simulation/policies/`.
+Open the [dashboard](http://localhost:5173). The API runs on [port 8000](http://localhost:8000). Select a scenario and controller to view live throughput, queues and safety telemetry. Both learned modes are opt-in, and the dashboard loads the bundled checkpoints from `simulation/policies/`.
 
 ## Training and reproducible evaluation
 

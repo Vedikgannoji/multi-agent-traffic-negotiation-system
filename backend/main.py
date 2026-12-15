@@ -21,9 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from simulation.fourway_intersection import FourWayIntersection
 from simulation.fourway_traffic_manager import FourWayTrafficManager
 from simulation.direction import Direction
-from simulation.highway import HighwaySimulation, compare_highway_modes
-from simulation.rl_benchmark import compare_baselines
-from simulation.rl_highway import compare_highway_policy
+from simulation.highway import HighwaySimulation
 from simulation.rl_intersection import LiveIntersectionPolicy
 from simulation.rl_runtime import load_policy
 
@@ -94,11 +92,6 @@ class HighwayRunRequest(BaseModel):
     density: Literal["light", "steady", "dense"] = "steady"
     v2v_enabled: bool = True
     learned_merge: bool = False
-
-
-class IntersectionCompareRequest(BaseModel):
-    seed: int = Field(42, ge=0, le=999999)
-    traffic: Literal["balanced", "directional", "dense", "emergency"] = "balanced"
 
 
 class HighwayControlRequest(BaseModel):
@@ -305,20 +298,6 @@ def spawn_highway_vehicle(request: HighwaySpawnRequest):
         if vehicle is None:
             raise HTTPException(status_code=409, detail="Wait for the selected entry lane to clear.")
         return {"id": vehicle.vehicle_id, "vehicle_type": vehicle.vehicle_type}
-
-
-@app.post("/highway/compare")
-def compare_highway(request: HighwayRunRequest):
-    policy = load_policy("highway")
-    if policy is None:
-        return compare_highway_modes(request.seed, request.density)
-    comparison = compare_highway_policy(request.density, request.seed, 120, policy)
-    return {"seed": request.seed, "density": request.density, "duration": 120, **comparison["controllers"]}
-
-
-@app.post("/intersection/compare")
-def compare_intersection(request: IntersectionCompareRequest):
-    return compare_baselines(request.traffic, request.seed, 120, policy=load_policy("intersection"))
 
 
 @app.get("/traffic/state")
